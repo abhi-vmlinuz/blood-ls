@@ -1,0 +1,412 @@
+namespace bls
+
+/// A directory listing plus the per-entry errors that did not stop it.
+pub struct Listing {
+    entries: Vec<Entry>
+    errors: Vec<str>
+}
+
+pub fn Listing.new() -> Listing {
+    Listing { entries: [], errors: [] }
+}
+
+/// Converts a raw C stat buffer into the plain metadata BLS works with.
+pub fn stat_to_info(st: std.sys.CStat) -> StatInfo {
+    let sz = std.sys.stat_size(st)
+    let bl = std.sys.stat_blocks(st)
+    let mt = std.sys.stat_mtime(st)
+    let at = std.sys.stat_atime(st)
+    let ct = std.sys.stat_ctime(st)
+    let mode = std.sys.stat_mode(st)
+    StatInfo {
+        kind: bls.kind_of_mode(mode),
+        mode: mode,
+        size: if sz < 0 { 0 } else { sz.to_u64() },
+        blocks: if bl < 0 { 0 } else { bl.to_u64() },
+        inode: std.sys.stat_ino(st),
+        dev: std.sys.stat_dev(st),
+        rdev: std.sys.stat_rdev(st),
+        nlink: std.sys.stat_nlink(st),
+        uid: std.sys.stat_uid(st),
+        gid: std.sys.stat_gid(st),
+        mtime_sec: mt.sec,
+        mtime_nsec: mt.nsec,
+        atime_sec: at.sec,
+        atime_nsec: at.nsec,
+        ctime_sec: ct.sec,
+        ctime_nsec: ct.nsec,
+    }
+}
+
+pub fn lstat_info(path: str) -> StatInfo needs { std.os.Libc } fails { std.os.Errno } {
+    bls.stat_to_info(std.os.lstat(path)?)
+}
+
+pub fn stat_follow_info(path: str) -> StatInfo needs { std.os.Libc } fails { std.os.Errno } {
+    bls.stat_to_info(std.os.stat_bytes(path)?)
+}
+
+/// Splits a path into the parent to open and the leaf to look up. The parent of
+/// `/foo` is `/`; the parent of `foo` is `.`.
+pub fn split_parent(path: str) -> (str, str) {
+    let slash: Option<u64> = .None
+    for j in 0..path.len() {
+        if path.byte(j) == '/' {
+            slash = .Some(j)
+        }
+    }
+    if slash is .Some(pos) {
+        let parent = if pos == 0 { "/" } else { path[0..pos].clone() }
+        let leaf = path[pos + 1..].clone()
+        (parent, leaf)
+    } else {
+        (".", path.clone())
+    }
+}
+
+/// Reads the target of a symbolic link, empty when it cannot be read.
+pub fn read_link(path: str) -> str needs { std.os.Libc } {
+    let (parent, leaf) = bls.split_parent(path)
+    if leaf.len() == 0 {
+        return ""
+    }
+    let dir = try {
+        std.os.DirFd.open_dir(parent)?
+    } catch {
+        std.os.Errno { .. } => return ""
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let buf: Vec<u8> = []
+    for _ in 0..4096 {
+        buf.push(0)
+    }
+    let n = try {
+        std.os.readlinkat(dir, leaf, mut buf)?
+    } catch {
+        std.os.Errno { .. } => return ""
+    }
+    let out = try {
+        std.text.from_utf8_slice(buf[0..n])?
+    } catch {
+        std.Malformed { .. } => std.text.from_utf8_lossy(buf[0..n])
+    }
+    out
+}
+
+/// Whether a symlink points at something that does not resolve.
+pub fn link_is_broken(path: str) -> bool needs { std.os.Libc } {
+    try {
+        let _ = std.os.stat_bytes(path)?
+        false
+    } catch {
+        std.os.Errno { .. } => true
+    }
+}
+
+/// Whether a path resolves (following symlinks) to a directory.
+pub fn path_resolves_to_dir(path: str) -> bool needs { std.os.Libc } {
+    try {
+        let st = std.os.stat_bytes(path)?
+        bls.kind_of_mode(std.sys.stat_mode(st)) == .Dir
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
+/// Identity key for directory-cycle detection.
+pub fn dir_key(info: StatInfo) -> str {
+    "${info.dev}:${info.inode}"
+}
+
+/// Identity key of the directory `path` resolves to (`None` when stat fails).
+pub fn path_key(path: str) -> Option<str> needs { std.os.Libc } {
+    try {
+        let st = bls.stat_follow_info(path)?
+        .Some("${st.dev}:${st.inode}")
+    } catch {
+        std.os.Errno { .. } => .None
+    }
+}
+
+pub fn join_path(dir: str, name: str) -> str {
+    if dir.len() == 0 {
+        return name.clone()
+    }
+    if dir.byte(dir.len() - 1) == '/' {
+        return "$dir$name"
+    }
+    "$dir/$name"
+}
+
+pub fn errno_text(e: std.os.Errno) -> str {
+    std.os.Errno.message(e)
+}
+
+/// Shell-style pattern matching for `-I` / `--hide`: `*`, `?`, `[...]`, `[!...]`
+/// and backslash escapes.
+pub fn glob_match(pat: str, name: str) -> bool {
+    let pi: u64 = 0
+    let ni: u64 = 0
+    let star_p: Option<u64> = .None
+    let star_n: u64 = 0
+    let matched = true
+    while ni < name.len() {
+        let matched_step = false
+        if pi < pat.len() {
+            let pc = pat.byte(pi)
+            if pc == '*' {
+                star_p = .Some(pi)
+                star_n = ni
+                pi += 1
+                matched_step = true
+            } else if pc == '?' || pc == name.byte(ni) {
+                pi += 1
+                ni += 1
+                matched_step = true
+            } else if pc == '\\' && pi + 1 < pat.len() && pat.byte(pi + 1) == name.byte(ni) {
+                pi += 2
+                ni += 1
+                matched_step = true
+            } else if pc == '[' {
+                let end: Option<u64> = .None
+                for j in (pi + 1)..pat.len() {
+                    if pat.byte(j) == ']' {
+                        end = .Some(j)
+                        break
+                    }
+                }
+                if end is .Some(close) {
+                    if bls.class_match(pat[pi + 1..close], name.byte(ni)) {
+                        pi = close + 1
+                        ni += 1
+                        matched_step = true
+                    }
+                }
+            }
+        }
+        if !matched_step {
+            if star_p is .Some(sp) {
+                star_n += 1
+                ni = star_n
+                pi = sp + 1
+            } else {
+                matched = false
+                break
+            }
+        }
+    }
+    if !matched {
+        return false
+    }
+    while pi < pat.len() && pat.byte(pi) == '*' {
+        pi += 1
+    }
+    pi == pat.len()
+}
+
+priv fn class_match(spec: str, c: u8) -> bool {
+    let i: u64 = 0
+    let negate = spec.len() > 0 && spec.byte(0) == '!'
+    if negate {
+        i = 1
+    }
+    let hit = false
+    while i < spec.len() {
+        let lo = spec.byte(i)
+        if i + 2 < spec.len() && spec.byte(i + 1) == '-' {
+            let hi = spec.byte(i + 2)
+            if c >= lo && c <= hi {
+                hit = true
+            }
+            i += 3
+        } else {
+            if c == lo {
+                hit = true
+            }
+            i += 1
+        }
+    }
+    if negate {
+        !hit
+    } else {
+        hit
+    }
+}
+
+pub fn is_ignored(name: str, o: Options) -> bool {
+    if name == "." || name == ".." {
+        return false
+    }
+    for pat in o.ignore {
+        if bls.glob_match(pat, name) {
+            return true
+        }
+    }
+    if !o.all && !o.almost_all {
+        for pat in o.hide {
+            if bls.glob_match(pat, name) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn load_entry(name: str, path: str, follow: bool) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
+    let info = if follow {
+        bls.stat_follow_info(path)?
+    } else {
+        bls.lstat_info(path)?
+    }
+    let e = Entry.new(name, path, info)
+    if !follow && info.kind == .Symlink {
+        e.link_target = bls.read_link(path)
+        e.link_is_dir = bls.path_resolves_to_dir(path)
+        e.link_broken = !e.link_is_dir && bls.link_is_broken(path)
+    }
+    e
+}
+
+/// Whether a listing needs full lstat metadata for its entries. Plain name
+/// listings (`-1`, `-C`, `-x`, `-m`, `-R`) without colors, icons, classifiers,
+/// metadata columns, summaries or metadata-based sorting can run on readdir
+/// kinds alone and skip one lstat syscall per entry.
+priv fn needs_stat(o: Options, color_on: bool, icons_on: bool) -> bool {
+    if o.format == .Long || o.json || o.tree {
+        return true
+    }
+    if o.inode || o.blocks || o.classify || o.slash {
+        return true
+    }
+    if color_on || icons_on {
+        return true
+    }
+    if o.sort == .Size || o.sort == .Time {
+        return true
+    }
+    if o.group_dirs_first || o.summary {
+        return true
+    }
+    if o.recursive && o.deref == .All {
+        return true
+    }
+    false
+}
+
+/// Lists `dir` with `.`/`..` synthesized at the front when `include_dots` is set.
+/// Hidden entries are skipped unless -a / -A. Ignore patterns are applied here.
+/// `follow` turns symlink entries into their targets (for -L). When `need_stat`
+/// is false, entries carry only the kind readdir reported; `need_path` controls
+/// whether the full `dir/name` path is materialized (recursive directory entries
+/// always get one because the walker needs it).
+priv fn list_dir(
+    dir: str,
+    o: Options,
+    include_dots: bool,
+    follow: bool,
+    need_stat: bool,
+    need_path: bool,
+) -> Listing needs { std.os.Libc } fails { std.sys.IoError } {
+    let out = Listing.new()
+    if include_dots {
+        if need_stat {
+            let dot_path = bls.join_path(dir, ".")
+            try {
+                let dot = bls.load_entry(".", dot_path, false)?
+                out.entries.push(dot)
+            } catch {
+                std.os.Errno { code } => {
+                    out.errors.push("cannot access '${dot_path}': ${std.os.Errno { code }.message()}")
+                }
+            }
+            let dotdot_path = bls.join_path(dir, "..")
+            try {
+                let dotdot = bls.load_entry("..", dotdot_path, false)?
+                out.entries.push(dotdot)
+            } catch {
+                std.os.Errno { code } => {
+                    out.errors.push("cannot access '${dotdot_path}': ${std.os.Errno { code }.message()}")
+                }
+            }
+        } else {
+            let dot_path = if need_path { bls.join_path(dir, ".") } else { "" }
+            out.entries.push(Entry.new(".", dot_path, StatInfo.from_kind(.Dir)))
+            let dotdot_path = if need_path { bls.join_path(dir, "..") } else { "" }
+            out.entries.push(Entry.new("..", dotdot_path, StatInfo.from_kind(.Dir)))
+        }
+    }
+    let raw = try {
+        std.os.list_dir(dir)?
+    } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, dir)
+    }
+    for de in raw {
+        let name = de.name
+        if name.len() > 0 && name.byte(0) == '.' && !o.all && !o.almost_all {
+            continue
+        }
+        if bls.is_ignored(name, o) {
+            continue
+        }
+        // Use the stat path when metadata is needed, and also when a recursive
+        // walk meets d_type == DT_UNKNOWN (FileKind.Other) and must know
+        // whether the entry is a directory.
+        let must_stat = need_stat || (o.recursive && de.kind == .Other)
+        if must_stat {
+            let path = bls.join_path(dir, name)
+            try {
+                let e = bls.load_entry(name, path, follow)?
+                out.entries.push(e)
+            } catch {
+                std.os.Errno { code } => {
+                    let shown = if dir == "." { name.clone() } else { path.clone() }
+                    let msg = "cannot access '${shown}': ${std.os.Errno { code }.message()}"
+                    out.errors.push(msg)
+                }
+            }
+        } else {
+            let kind = bls.kind_of_dir_entry(de.kind)
+            let want_path = need_path || (o.recursive && kind == .Dir)
+            let path = if want_path { bls.join_path(dir, name) } else { "" }
+            out.entries.push(Entry.new(name, path, StatInfo.from_kind(kind)))
+        }
+    }
+    out
+}
+
+/// Apparent recursive size of a directory: regular file sizes plus symlink
+/// lengths beneath it. Symlinks are never followed, so cycles cannot happen.
+pub fn dir_apparent_size(dir: str) -> u64 needs { std.sys.Fs, std.os.Libc } {
+    let total: u64 = 0
+    let raw = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return 0
+    }
+    for de in raw {
+        let path = bls.join_path(dir, de.name)
+        let info = try {
+            bls.lstat_info(path)?
+        } catch {
+            std.os.Errno { .. } => continue
+        }
+        if info.kind == .Dir {
+            total += bls.dir_apparent_size(path)
+        } else {
+            total += info.size
+        }
+    }
+    total
+}
+
+/// Fills in --du sizes for every directory entry of a flat listing.
+pub fn fill_du(mut entries: Vec<Entry>, o: Options) needs { std.sys.Fs, std.os.Libc } {
+    if !o.du {
+        return
+    }
+    for e in mut entries {
+        if e.info.kind == .Dir && e.name != "." && e.name != ".." {
+            e.du_size = bls.dir_apparent_size(e.path)
+        }
+    }
+}

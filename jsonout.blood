@@ -1,0 +1,193 @@
+namespace bls
+
+/// One top-level listing group in the JSON document.
+pub struct JsonGroup {
+    path: str
+    entries: Vec<Entry>
+    branch: str
+    summary: Summary
+}
+
+pub fn JsonGroup.new(path: str, move entries: Vec<Entry>, branch: str, summary: Summary) -> JsonGroup {
+    JsonGroup { path: path.clone(), entries: entries, branch: branch.clone(), summary: summary }
+}
+
+pub fn push_spaces(mut out: str, n: u64) {
+    for _ in 0..n {
+        out.push(" ")
+    }
+}
+
+pub fn push_json_str(mut out: str, s: str) {
+    out.push("\"")
+    for c in s.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c < 0x20 || c == 0x7f {
+            out.push("\\u00")
+            std.text.push_scalar(mut out, bls.hex_digit(((c >> 4) & 0xf).to_u8()).to_u32())
+            std.text.push_scalar(mut out, bls.hex_digit((c & 0xf).to_u8()).to_u32())
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("\"")
+}
+
+priv fn push_kv_str(mut out: str, indent: u64, key: str, val: str, last: bool) {
+    bls.push_spaces(mut out, indent)
+    bls.push_json_str(mut out, key)
+    out.push(": ")
+    bls.push_json_str(mut out, val)
+    if last {
+        out.push("\n")
+    } else {
+        out.push(",\n")
+    }
+}
+
+priv fn push_kv_u64(mut out: str, indent: u64, key: str, val: u64, last: bool) {
+    bls.push_spaces(mut out, indent)
+    bls.push_json_str(mut out, key)
+    out.push(": ")
+    out.push_u64(val)
+    if last {
+        out.push("\n")
+    } else {
+        out.push(",\n")
+    }
+}
+
+priv fn push_kv_i64(mut out: str, indent: u64, key: str, val: i64, last: bool) {
+    bls.push_spaces(mut out, indent)
+    bls.push_json_str(mut out, key)
+    out.push(": ")
+    out.push_i64(val)
+    if last {
+        out.push("\n")
+    } else {
+        out.push(",\n")
+    }
+}
+
+/// Serializes one entry object at the given indentation, including nested
+/// tree children (empty unless tree mode loaded them).
+pub fn push_json_entry(mut out: str, e: Entry, c: Ctx, indent: u64) {
+    bls.push_spaces(mut out, indent)
+    out.push("{\n")
+    let in2 = indent + 2
+    bls.push_kv_str(mut out, in2, "name", e.name, false)
+    bls.push_kv_str(mut out, in2, "path", e.path, false)
+    bls.push_kv_str(mut out, in2, "type", EntryKind.json_name(e.info.kind), false)
+    bls.push_kv_str(mut out, in2, "mode", bls.mode_string(e.info), false)
+    bls.push_kv_str(mut out, in2, "mode_octal", bls.mode_octal(e.info), false)
+    bls.push_kv_u64(mut out, in2, "inode", e.info.inode, false)
+    bls.push_kv_u64(mut out, in2, "nlink", e.info.nlink, false)
+    bls.push_kv_u64(mut out, in2, "uid", e.info.uid.to_u64(), false)
+    bls.push_kv_u64(mut out, in2, "gid", e.info.gid.to_u64(), false)
+    bls.push_kv_str(mut out, in2, "owner", bls.owner_text(e, c), false)
+    bls.push_kv_str(mut out, in2, "group", bls.group_text(e, c), false)
+    bls.push_kv_u64(mut out, in2, "size", e.info.size, false)
+    bls.push_kv_u64(mut out, in2, "blocks", e.info.blocks, false)
+    bls.push_kv_i64(mut out, in2, "mtime", e.info.mtime_sec, false)
+    bls.push_kv_i64(mut out, in2, "mtime_ns", e.info.mtime_nsec, false)
+    bls.push_kv_i64(mut out, in2, "ctime", e.info.ctime_sec, false)
+    bls.push_kv_i64(mut out, in2, "atime", e.info.atime_sec, false)
+    bls.push_kv_str(mut out, in2, "target", e.link_target, false)
+    bls.push_kv_str(mut out, in2, "git", bls.git_token(e).trim_end(), false)
+    bls.push_kv_str(mut out, in2, "hash", e.hash, false)
+    bls.push_kv_u64(mut out, in2, "du_size", e.du_size, false)
+    if e.children.len() == 0 {
+        bls.push_spaces(mut out, in2)
+        out.push("\"children\": []\n")
+    } else {
+        bls.push_spaces(mut out, in2)
+        out.push("\"children\": [\n")
+        let total = e.children.len()
+        for i in 0..total {
+            bls.push_json_entry(mut out, e.children[i], c, in2 + 2)
+            if i + 1 < total {
+                out.push(",\n")
+            } else {
+                out.push("\n")
+            }
+        }
+        bls.push_spaces(mut out, in2)
+        out.push("]\n")
+    }
+    bls.push_spaces(mut out, indent)
+    out.push("}")
+}
+
+priv fn push_json_summary(mut out: str, s: Summary, indent: u64) {
+    out.push("{\n")
+    let in2 = indent + 2
+    bls.push_kv_u64(mut out, in2, "files", s.files, false)
+    bls.push_kv_u64(mut out, in2, "directories", s.dirs, false)
+    bls.push_kv_u64(mut out, in2, "symlinks", s.links, false)
+    bls.push_kv_u64(mut out, in2, "others", s.others, false)
+    bls.push_kv_u64(mut out, in2, "total_size", s.total_size, true)
+    bls.push_spaces(mut out, indent)
+    out.push("}")
+}
+
+/// The complete `--json` document.
+pub fn render_json(groups: Vec<JsonGroup>, c: Ctx) -> str {
+    let out = "{\n"
+    bls.push_kv_str(mut out, 2, "version", VERSION, false)
+    bls.push_spaces(mut out, 2)
+    out.push("\"groups\": [")
+    if groups.len() == 0 {
+        out.push("]\n}\n")
+        return out
+    }
+    out.push("\n")
+    let total = groups.len()
+    for gi in 0..total {
+        let g = groups[gi]
+        bls.push_spaces(mut out, 4)
+        out.push("{\n")
+        bls.push_kv_str(mut out, 6, "path", g.path, false)
+        bls.push_kv_str(mut out, 6, "git_branch", g.branch, false)
+        bls.push_spaces(mut out, 6)
+        out.push("\"summary\": ")
+        bls.push_json_summary(mut out, g.summary, 6)
+        out.push(",\n")
+        bls.push_spaces(mut out, 6)
+        out.push("\"entries\": [")
+        if g.entries.len() == 0 {
+            out.push("]\n")
+        } else {
+            out.push("\n")
+            let en = g.entries.len()
+            for i in 0..en {
+                bls.push_json_entry(mut out, g.entries[i], c, 8)
+                if i + 1 < en {
+                    out.push(",\n")
+                } else {
+                    out.push("\n")
+                }
+            }
+            bls.push_spaces(mut out, 6)
+            out.push("]\n")
+        }
+        bls.push_spaces(mut out, 4)
+        out.push("}")
+        if gi + 1 < total {
+            out.push(",\n")
+        } else {
+            out.push("\n")
+        }
+    }
+    bls.push_spaces(mut out, 2)
+    out.push("]\n}\n")
+    out
+}

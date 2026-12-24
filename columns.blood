@@ -1,0 +1,267 @@
+namespace bls
+
+/// Widths of the inline inode / block prefixes used by non-long listings.
+@derive(Copy)
+pub struct PrefixWidths {
+    inode_w: u64
+    blocks_w: u64
+}
+
+pub fn PrefixWidths.from_entries(entries: Vec<Entry>, o: Options) -> PrefixWidths {
+    let w = PrefixWidths { inode_w: 0, blocks_w: 0 }
+    for e in entries {
+        if o.inode {
+            let n = bls.decimal(e.info.inode).len()
+            if n > w.inode_w {
+                w.inode_w = n
+            }
+        }
+        if o.blocks {
+            let n = bls.blocks_text(e.info.blocks, o).len()
+            if n > w.blocks_w {
+                w.blocks_w = n
+            }
+        }
+    }
+    w
+}
+
+pub fn prefix_text(e: Entry, w: PrefixWidths, o: Options) -> str {
+    let out = ""
+    if o.inode {
+        if o.format == .Comma {
+            out.push(bls.decimal(e.info.inode))
+        } else {
+            out.push(bls.pad_left(bls.decimal(e.info.inode), w.inode_w))
+        }
+        out.push(" ")
+    }
+    if o.blocks {
+        if o.format == .Comma {
+            out.push(bls.blocks_text(e.info.blocks, o))
+        } else {
+            out.push(bls.pad_left(bls.blocks_text(e.info.blocks, o), w.blocks_w))
+        }
+        out.push(" ")
+    }
+    out
+}
+
+pub fn prefix_width(w: PrefixWidths, o: Options) -> u64 {
+    let n: u64 = 0
+    if o.inode {
+        n += w.inode_w + 1
+    }
+    if o.blocks {
+        n += w.blocks_w + 1
+    }
+    n
+}
+
+/// The git badge appended after a name in non-long listings.
+pub fn plain_git_suffix(e: Entry, c: Ctx) -> str {
+    if c.o.git == .Never || e.git.len() == 0 {
+        return ""
+    }
+    " ${bls.styled_git(e, c)}"
+}
+
+pub fn plain_git_suffix_width(e: Entry, c: Ctx) -> u64 {
+    if c.o.git == .Never || e.git.len() == 0 {
+        return 0
+    }
+    1 + bls.git_token(e).trim_end().len()
+}
+
+/// One plain single-line cell (no trailing newline): inline prefixes, the
+/// styled name and an optional git badge.
+pub fn plain_cell(e: Entry, pw: PrefixWidths, c: Ctx) -> str {
+    "${bls.prefix_text(e, pw, c.o)}${bls.styled_name(e, c)}${bls.plain_git_suffix(e, c)}"
+}
+
+pub fn entry_prefix_width(e: Entry, pw: PrefixWidths, o: Options) -> u64 {
+    if o.format == .Comma {
+        let n: u64 = 0
+        if o.inode {
+            n += bls.decimal(e.info.inode).len() + 1
+        }
+        if o.blocks {
+            n += bls.blocks_text(e.info.blocks, o).len() + 1
+        }
+        return n
+    }
+    bls.prefix_width(pw, o)
+}
+
+pub fn plain_cell_width(e: Entry, pw: PrefixWidths, c: Ctx) -> u64 {
+    bls.entry_prefix_width(e, pw, c.o) + bls.name_cell_width(e, c) + bls.plain_git_suffix_width(e, c)
+}
+
+pub fn render_single(entries: Vec<Entry>, c: Ctx) -> str {
+    let out = ""
+    if bls.plain_literal(c) && !c.o.inode && !c.o.blocks {
+        for e in entries {
+            out.push(e.name)
+            out.push("\n")
+        }
+        return out
+    }
+    let pw = PrefixWidths.from_entries(entries, c.o)
+    for e in entries {
+        out.push(bls.plain_cell(e, pw, c))
+        out.push("\n")
+    }
+    out
+}
+
+/// `-m`: a comma-separated paragraph wrapped to the output width.
+pub fn render_comma(entries: Vec<Entry>, c: Ctx, width: u64) -> str {
+    let fast = bls.plain_literal(c) && !c.o.inode && !c.o.blocks
+    let pw = if fast { PrefixWidths { inode_w: 0, blocks_w: 0 } } else { PrefixWidths.from_entries(entries, c.o) }
+    let out = ""
+    let pos: u64 = 0
+    let n = entries.len()
+    for i in 0..n {
+        let cell = if fast { entries[i].name.clone() } else { bls.plain_cell(entries[i], pw, c) }
+        let len: u64 = if width == 0 {
+            0
+        } else if fast {
+            bls.display_width(entries[i].name)
+        } else {
+            bls.plain_cell_width(entries[i], pw, c)
+        }
+        if i != 0 {
+            if width == 0 || pos + len + 2 < width {
+                pos += 2
+                out.push(", ")
+            } else {
+                pos = 0
+                out.push(",\n")
+            }
+        }
+        out.push(cell)
+        pos += len
+    }
+    out.push("\n")
+    out
+}
+
+/// Column-major (`-C`) or row-major (`-x`) grid, following GNU ls's
+/// `calculate_columns` (including its initial 3-cell column estimate and
+/// strict line-length test).
+pub fn render_columns(entries: Vec<Entry>, c: Ctx, width: u64, across: bool) -> str {
+    let n = entries.len()
+    if n == 0 {
+        return ""
+    }
+    let fast = bls.plain_literal(c) && !c.o.inode && !c.o.blocks
+    let pw = if fast { PrefixWidths { inode_w: 0, blocks_w: 0 } } else { PrefixWidths.from_entries(entries, c.o) }
+    let texts: Vec<str> = []
+    let widths: Vec<u64> = []
+    for e in entries {
+        if fast {
+            widths.push(bls.display_width(e.name))
+        } else {
+            texts.push(bls.plain_cell(e, pw, c))
+            widths.push(bls.plain_cell_width(e, pw, c))
+        }
+    }
+    let out = ""
+    if width == 0 {
+        for i in 0..n {
+            if fast {
+                out.push(entries[i].name)
+            } else {
+                out.push(texts[i])
+            }
+            if i + 1 < n {
+                out.push("  ")
+            }
+        }
+        out.push("\n")
+        return out
+    }
+    let w = width
+    let max_idx = w / 3 + (if w % 3 != 0 { 1 } else { 0 })
+    let max_cols = if max_idx > 0 && max_idx < n { max_idx } else { n }
+    let chosen: u64 = 1
+    let chosen_arr: Vec<u64> = []
+    let cols = max_cols
+    while cols >= 1 {
+        let i = cols - 1
+        let arr: Vec<u64> = []
+        for _ in 0..cols {
+            arr.push(3)
+        }
+        let ll = cols * 3
+        let valid = true
+        for filesno in 0..n {
+            if valid {
+                let rows_for = (n + i) / cols
+                let idx = if across { filesno % cols } else { filesno / rows_for }
+                let real = widths[filesno] + (if idx == i { 0 } else { 2 })
+                if arr[idx] < real {
+                    ll += real - arr[idx]
+                    arr[idx] = real
+                    valid = ll < w
+                }
+            }
+        }
+        if valid || cols == 1 {
+            chosen = cols
+            chosen_arr = arr
+            break
+        }
+        cols -= 1
+    }
+    let starts: Vec<u64> = []
+    let pos: u64 = 0
+    for j in 0..chosen {
+        starts.push(pos)
+        pos += chosen_arr[j]
+    }
+    let rows = (n + chosen - 1) / chosen
+    for r in 0..rows {
+        let last_col: Option<u64> = .None
+        for j in 0..chosen {
+            let idx = if across { r * chosen + j } else { j * rows + r }
+            if idx < n {
+                last_col = .Some(j)
+            }
+        }
+        if last_col is .Some(last) {
+            for j in 0..chosen {
+                let idx = if across { r * chosen + j } else { j * rows + r }
+                if idx < n {
+                    if fast {
+                        out.push(entries[idx].name)
+                    } else {
+                        out.push(texts[idx])
+                    }
+                    if j < last {
+                        let from = starts[j] + widths[idx]
+                        let to = starts[j] + chosen_arr[j]
+                        bls.push_indent(mut out, from, to, c.o.tabsize)
+                    }
+                }
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// Appends padding from column `from` to column `to` using GNU ls's
+/// `indent` rule: a tab whenever the next tab stop is strictly inside `to`.
+pub fn push_indent(mut out: str, from: u64, to: u64, tabsize: u64) {
+    let pos = from
+    while pos < to {
+        if tabsize != 0 && to / tabsize > (pos + 1) / tabsize {
+            out.push("\t")
+            pos += tabsize - pos % tabsize
+        } else {
+            out.push(" ")
+            pos += 1
+        }
+    }
+}

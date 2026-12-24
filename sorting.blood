@@ -1,0 +1,171 @@
+namespace bls
+
+/// The suffix after the last `.` in a name, or empty when there is no dot.
+pub fn extension_of(name: str) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..name.len() {
+        if name.byte(i) == '.' {
+            dot = .Some(i)
+        }
+    }
+    if dot is .Some(pos) {
+        if pos + 1 < name.len() {
+            return name[pos + 1..].clone()
+        }
+    }
+    ""
+}
+
+/// Byte-wise comparison with digit runs compared by numeric value, so `a2`
+/// sorts before `a10`.
+pub fn natural_cmp(a: str, b: str) -> std.Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(j)
+        if bls.is_digit(ca) && bls.is_digit(cb) {
+            let si = i
+            while i < a.len() && bls.is_digit(a.byte(i)) {
+                i += 1
+            }
+            let sj = j
+            while j < b.len() && bls.is_digit(b.byte(j)) {
+                j += 1
+            }
+            // Ignore leading zeros when comparing magnitudes.
+            let ai = si
+            while ai + 1 < i && a.byte(ai) == '0' {
+                ai += 1
+            }
+            let aj = sj
+            while aj + 1 < j && b.byte(aj) == '0' {
+                aj += 1
+            }
+            let la = i - ai
+            let lb = j - aj
+            if la < lb {
+                return .Less
+            }
+            if la > lb {
+                return .Greater
+            }
+            for k in 0..la {
+                let x = a.byte(ai + k)
+                let y = b.byte(aj + k)
+                if x < y {
+                    return .Less
+                }
+                if x > y {
+                    return .Greater
+                }
+            }
+        } else {
+            if ca < cb {
+                return .Less
+            }
+            if ca > cb {
+                return .Greater
+            }
+            i += 1
+            j += 1
+        }
+    }
+    if i < a.len() {
+        return .Greater
+    }
+    if j < b.len() {
+        return .Less
+    }
+    .Equal
+}
+
+pub fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+pub fn time_of(e: Entry, o: Options) -> (i64, i64) {
+    match o.time_field {
+        .Mtime => (e.info.mtime_sec, e.info.mtime_nsec),
+        .Atime => (e.info.atime_sec, e.info.atime_nsec),
+        .Ctime => (e.info.ctime_sec, e.info.ctime_nsec),
+    }
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> std.Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+pub fn compare_entries(a: Entry, b: Entry, o: Options) -> std.Ordering {
+    if o.group_dirs_first {
+        let ad = a.info.kind == .Dir || (a.info.kind == .Symlink && a.link_is_dir)
+        let bd = b.info.kind == .Dir || (b.info.kind == .Symlink && b.link_is_dir)
+        if ad && !bd {
+            return .Less
+        }
+        if !ad && bd {
+            return .Greater
+        }
+    }
+    let ord: Ordering = match o.sort {
+        .Name => std.text.cmp(a.name, b.name),
+        .None => Ordering.Equal,
+        .Natural => bls.natural_cmp(a.name, b.name),
+        .Size => {
+            if a.info.size > b.info.size {
+                .Less
+            } else if a.info.size < b.info.size {
+                .Greater
+            } else {
+                std.text.cmp(a.name, b.name)
+            }
+        },
+        .Time => {
+            let (as_, an) = bls.time_of(a, o)
+            let (bs, bn) = bls.time_of(b, o)
+            if as_ > bs {
+                .Less
+            } else if as_ < bs {
+                .Greater
+            } else if an > bn {
+                .Less
+            } else if an < bn {
+                .Greater
+            } else {
+                std.text.cmp(a.name, b.name)
+            }
+        },
+        .Extension => {
+            let ae = bls.extension_of(a.name)
+            let be = bls.extension_of(b.name)
+            let e = std.text.cmp(ae, be)
+            if e == .Equal {
+                std.text.cmp(a.name, b.name)
+            } else {
+                e
+            }
+        },
+    }
+    if o.reverse {
+        match ord {
+            .Less => .Greater,
+            .Greater => .Less,
+            .Equal => .Equal,
+        }
+    } else {
+        ord
+    }
+}
+
+pub fn sort_entries(mut entries: Vec<Entry>, o: Options) {
+    if o.sort == .None {
+        return
+    }
+    entries.sort_by { a, b => bls.compare_entries(a, b, o) }
+}

@@ -1,0 +1,676 @@
+namespace bls
+
+pub const PROGRAM_NAME: str = "bls"
+pub const VERSION: str = "0.1.0"
+
+/// Tri-state for options that can be on, off, or follow the terminal.
+@derive(Copy, Eq)
+pub enum When {
+    Auto
+    Always
+    Never
+}
+
+@derive(Copy, Eq)
+pub enum SortKey {
+    Name
+    Time
+    Size
+    Extension
+    None
+    Natural
+}
+
+@derive(Copy, Eq)
+pub enum TimeField {
+    Mtime
+    Atime
+    Ctime
+}
+
+@derive(Copy, Eq)
+pub enum TimeStyle {
+    Locale
+    LongIso
+    FullIso
+    Iso
+    Custom
+}
+
+@derive(Copy, Eq)
+pub enum Format {
+    Auto
+    Single
+    Columns
+    Across
+    Comma
+    Long
+}
+
+@derive(Copy, Eq)
+pub enum Deref {
+    Never
+    Args
+    All
+}
+
+@derive(Copy, Eq)
+pub enum HashAlgo {
+    Blake3
+    Xxh64
+}
+
+@derive(Copy, Eq)
+pub enum Quoting {
+    Auto
+    Literal
+    Shell
+    ShellAlways
+    ShellEscape
+    ShellEscapeAlways
+    C
+    Escape
+}
+
+/// Everything the command line decided. Mutated while parsing and then read
+/// everywhere else.
+pub struct Options {
+    all: bool
+    almost_all: bool
+    format: Format
+    long: bool
+    numeric_ids: bool
+    no_owner: bool
+    no_group: bool
+    directory: bool
+    recursive: bool
+    reverse: bool
+    sort: SortKey
+    time_field: TimeField
+    human: bool
+    si: bool
+    inode: bool
+    blocks: bool
+    classify: bool
+    slash: bool
+    width: u64
+    width_set: bool
+    ignore: Vec<str>
+    hide: Vec<str>
+    color: When
+    icons: When
+    hyperlink: When
+    group_dirs_first: bool
+    time_style: TimeStyle
+    time_format: str
+    full_time: bool
+    deref: Deref
+    tree: bool
+    depth: u64
+    depth_set: bool
+    git: When
+    hash: bool
+    hash_algo: HashAlgo
+    json: bool
+    summary: bool
+    du: bool
+    help: bool
+    version: bool
+    quoting: Quoting
+    tabsize: u64
+    operands: Vec<str>
+    parse_error: str
+}
+
+pub fn Options.new() -> Options {
+    Options {
+        all: false,
+        almost_all: false,
+        format: .Auto,
+        long: false,
+        numeric_ids: false,
+        no_owner: false,
+        no_group: false,
+        directory: false,
+        recursive: false,
+        reverse: false,
+        sort: .Name,
+        time_field: .Mtime,
+        human: false,
+        si: false,
+        inode: false,
+        blocks: false,
+        classify: false,
+        slash: false,
+        width: 0,
+        width_set: false,
+        ignore: [],
+        hide: [],
+        color: .Auto,
+        icons: .Never,
+        hyperlink: .Auto,
+        group_dirs_first: false,
+        time_style: .Locale,
+        time_format: "",
+        full_time: false,
+        deref: .Never,
+        tree: false,
+        depth: 0,
+        depth_set: false,
+        git: .Never,
+        hash: false,
+        hash_algo: .Blake3,
+        json: false,
+        summary: false,
+        du: false,
+        help: false,
+        version: false,
+        quoting: .Auto,
+        tabsize: 8,
+        operands: [],
+        parse_error: "",
+    }
+}
+
+/// Whether a tri-state is active for `is_tty`.
+pub fn When.enabled(w: When, is_tty: bool) -> bool {
+    match w {
+        .Always => true,
+        .Auto => is_tty,
+        .Never => false,
+    }
+}
+
+priv fn parse_when(v: str) -> Option<When> {
+    if v == "always" || v == "yes" || v == "force" {
+        .Some(.Always)
+    } else if v == "auto" || v == "tty" || v == "if-tty" {
+        .Some(.Auto)
+    } else if v == "never" || v == "no" || v == "none" {
+        .Some(.Never)
+    } else {
+        .None
+    }
+}
+
+priv fn set_error(mut o: Options, msg: str) {
+    if o.parse_error.len() == 0 {
+        o.parse_error = msg.clone()
+    }
+}
+
+/// Parses argv (without the program name, as `std.os.args()` returns it).
+pub fn parse_args(args: Vec<str>) -> Options {
+    let o = Options.new()
+    let i: u64 = 0
+    let end_opts = false
+    while i < args.len() && o.parse_error.len() == 0 {
+        let a = args[i]
+        if end_opts || a.len() == 0 || a.byte(0) != '-' {
+            o.operands.push(a.clone())
+        } else if a == "--" {
+            end_opts = true
+        } else if a.len() >= 2 && a.byte(1) == '-' {
+            let full = bls.long_with_separate_value(a, args, mut i)
+            parse_long(mut o, full)
+        } else {
+            parse_short(mut o, a, args, mut i)
+        }
+        i += 1
+    }
+    o
+}
+
+priv fn long_requires_value(name: str) -> bool {
+    name == "sort" || name == "time" || name == "time-style" || name == "ignore" ||
+        name == "hide" || name == "width" || name == "depth" || name == "tabsize" ||
+        name == "indicator-style" || name == "quoting-style"
+}
+
+/// Joins `--name value` into `--name=value` for options that require an
+/// argument, advancing `i` past the consumed value.
+priv fn long_with_separate_value(a: str, args: Vec<str>, mut i: u64) -> str {
+    for j in 2..a.len() {
+        if a.byte(j) == '=' {
+            return a.clone()
+        }
+    }
+    let name = a[2..]
+    if bls.long_requires_value(name) && i + 1 < args.len() {
+        i += 1
+        return "${a}=${args[i]}"
+    }
+    a.clone()
+}
+
+priv fn parse_long(mut o: Options, a: str) {
+    let eq: Option<u64> = .None
+    for j in 2..a.len() {
+        if a.byte(j) == '=' {
+            eq = .Some(j)
+            break
+        }
+    }
+    let name = if eq is .Some(pos) { a[2..pos] } else { a[2..] }
+    let has_val = eq is .Some(_)
+    let val = if eq is .Some(pos) { a[pos + 1..] } else { "" }
+
+    if name == "all" {
+        o.all = true
+    } else if name == "almost-all" {
+        o.almost_all = true
+    } else if name == "directory" {
+        o.directory = true
+    } else if name == "recursive" {
+        o.recursive = true
+    } else if name == "reverse" {
+        o.reverse = true
+    } else if name == "human-readable" {
+        o.human = true
+    } else if name == "si" {
+        o.si = true
+        o.human = true
+    } else if name == "tabsize" {
+        if !has_val {
+            set_error(mut o, "option '--tabsize' requires an argument")
+        } else {
+            let n = try { std.num.parse_u64(val)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+            if n == std.u64.MAX {
+                set_error(mut o, "invalid argument '$val' for '--tabsize'")
+            } else {
+                o.tabsize = n
+            }
+        }
+    } else if name == "inode" {
+        o.inode = true
+    } else if name == "size" {
+        o.blocks = true
+    } else if name == "numeric-uid-gid" {
+        o.numeric_ids = true
+        o.format = .Long
+    } else if name == "classify" {
+        o.classify = true
+    } else if name == "file-type" {
+        o.slash = true
+    } else if name == "group-directories-first" {
+        o.group_dirs_first = true
+    } else if name == "no-group" {
+        o.no_group = true
+    } else if name == "full-time" {
+        o.full_time = true
+        o.time_style = .FullIso
+        o.format = .Long
+    } else if name == "dereference" {
+        o.deref = .All
+    } else if name == "dereference-command-line" {
+        o.deref = .Args
+    } else if name == "color" || name == "colour" {
+        if has_val {
+            let w = parse_when(val)
+            if w is .Some(x) {
+                o.color = x
+            } else {
+                set_error(mut o, "invalid argument '$val' for '--$name'")
+            }
+        } else {
+            o.color = .Always
+        }
+    } else if name == "icons" {
+        if has_val {
+            let w = parse_when(val)
+            if w is .Some(x) {
+                o.icons = x
+            } else {
+                set_error(mut o, "invalid argument '$val' for '--icons'")
+            }
+        } else {
+            o.icons = .Always
+        }
+    } else if name == "hyperlink" {
+        if has_val {
+            let w = parse_when(val)
+            if w is .Some(x) {
+                o.hyperlink = x
+            } else {
+                set_error(mut o, "invalid argument '$val' for '--hyperlink'")
+            }
+        } else {
+            o.hyperlink = .Always
+        }
+    } else if name == "git" {
+        if has_val {
+            let w = parse_when(val)
+            if w is .Some(x) {
+                o.git = x
+            } else {
+                set_error(mut o, "invalid argument '$val' for '--git'")
+            }
+        } else {
+            o.git = .Always
+        }
+    } else if name == "sort" {
+        if !has_val {
+            set_error(mut o, "option '--sort' requires an argument")
+        } else if val == "name" {
+            o.sort = .Name
+        } else if val == "none" {
+            o.sort = .None
+        } else if val == "size" {
+            o.sort = .Size
+        } else if val == "time" {
+            o.sort = .Time
+        } else if val == "extension" || val == "ext" {
+            o.sort = .Extension
+        } else if val == "natural" || val == "version" {
+            o.sort = .Natural
+        } else {
+            set_error(mut o, "invalid argument '$val' for '--sort'")
+        }
+    } else if name == "time" {
+        if !has_val {
+            set_error(mut o, "option '--time' requires an argument")
+        } else if val == "atime" || val == "access" || val == "use" {
+            o.time_field = .Atime
+        } else if val == "ctime" || val == "status" {
+            o.time_field = .Ctime
+        } else if val == "mtime" || val == "modify" {
+            o.time_field = .Mtime
+        } else {
+            set_error(mut o, "invalid argument '$val' for '--time'")
+        }
+    } else if name == "time-style" {
+        if !has_val {
+            set_error(mut o, "option '--time-style' requires an argument")
+        } else if val == "full-iso" {
+            o.time_style = .FullIso
+        } else if val == "long-iso" {
+            o.time_style = .LongIso
+        } else if val == "iso" {
+            o.time_style = .Iso
+        } else if val == "locale" {
+            o.time_style = .Locale
+        } else if val.len() > 0 && val.byte(0) == '+' {
+            o.time_style = .Custom
+            o.time_format = val[1..].clone()
+        } else {
+            set_error(mut o, "invalid argument '$val' for '--time-style'")
+        }
+    } else if name == "ignore" {
+        if has_val {
+            o.ignore.push(val.clone())
+        } else {
+            set_error(mut o, "option '--ignore' requires an argument")
+        }
+    } else if name == "hide" {
+        if has_val {
+            o.hide.push(val.clone())
+        } else {
+            set_error(mut o, "option '--hide' requires an argument")
+        }
+    } else if name == "width" {
+        if !has_val {
+            set_error(mut o, "option '--width' requires an argument")
+        } else {
+            let n = try { std.num.parse_u64(val)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+            if n == std.u64.MAX {
+                set_error(mut o, "invalid argument '$val' for '--width'")
+            } else {
+                o.width = n
+                o.width_set = true
+            }
+        }
+    } else if name == "tree" {
+        o.tree = true
+        if has_val {
+            let n = try { std.num.parse_u64(val)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+            if n == std.u64.MAX || n == 0 {
+                set_error(mut o, "invalid argument '$val' for '--tree'")
+            } else {
+                o.depth = n
+                o.depth_set = true
+            }
+        }
+    } else if name == "depth" {
+        if !has_val {
+            set_error(mut o, "option '--depth' requires an argument")
+        } else {
+            let n = try { std.num.parse_u64(val)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+            if n == std.u64.MAX {
+                set_error(mut o, "invalid argument '$val' for '--depth'")
+            } else {
+                o.depth = n
+                o.depth_set = true
+            }
+        }
+    } else if name == "hash" {
+        o.hash = true
+        if has_val {
+            if val == "blake3" || val == "b3" {
+                o.hash_algo = .Blake3
+            } else if val == "xxh64" || val == "xxhash" {
+                o.hash_algo = .Xxh64
+            } else {
+                set_error(mut o, "invalid argument '$val' for '--hash'")
+            }
+        }
+    } else if name == "json" {
+        o.json = true
+    } else if name == "summary" {
+        o.summary = true
+    } else if name == "du" {
+        o.du = true
+    } else if name == "indicator-style" {
+        if !has_val {
+            set_error(mut o, "option '--indicator-style' requires an argument")
+        } else if val == "none" {
+            o.classify = false
+            o.slash = false
+        } else if val == "slash" {
+            o.slash = true
+            o.classify = false
+        } else if val == "file-type" {
+            o.classify = true
+            o.slash = false
+        } else if val == "classify" {
+            o.classify = true
+            o.slash = false
+        } else {
+            set_error(mut o, "invalid argument '$val' for '--indicator-style'")
+        }
+    } else if name == "quoting-style" {
+        if !has_val {
+            set_error(mut o, "option '--quoting-style' requires an argument")
+        } else if val == "literal" {
+            o.quoting = .Literal
+        } else if val == "shell" {
+            o.quoting = .Shell
+        } else if val == "shell-always" {
+            o.quoting = .ShellAlways
+        } else if val == "shell-escape" {
+            o.quoting = .ShellEscape
+        } else if val == "shell-escape-always" {
+            o.quoting = .ShellEscapeAlways
+        } else if val == "c" {
+            o.quoting = .C
+        } else if val == "escape" {
+            o.quoting = .Escape
+        } else {
+            set_error(mut o, "invalid argument '$val' for '--quoting-style'")
+        }
+    } else if name == "help" {
+        o.help = true
+    } else if name == "version" {
+        o.version = true
+    } else {
+        set_error(mut o, "unrecognized option '--$name'")
+    }
+}
+
+priv fn parse_short(mut o: Options, a: str, args: Vec<str>, mut i: u64) {
+    let k: u64 = 1
+    while k < a.len() && o.parse_error.len() == 0 {
+        let c = a.byte(k)
+        if c == 'a' {
+            o.all = true
+        } else if c == 'A' {
+            o.almost_all = true
+        } else if c == '1' {
+            o.format = .Single
+        } else if c == 'l' {
+            o.format = .Long
+        } else if c == 'n' {
+            o.numeric_ids = true
+            o.format = .Long
+        } else if c == 'o' {
+            o.no_group = true
+            o.format = .Long
+        } else if c == 'g' {
+            o.no_owner = true
+            o.format = .Long
+        } else if c == 'G' {
+            o.no_group = true
+        } else if c == 'd' {
+            o.directory = true
+        } else if c == 'R' {
+            o.recursive = true
+        } else if c == 'r' {
+            o.reverse = true
+        } else if c == 't' {
+            o.sort = .Time
+        } else if c == 'c' {
+            o.time_field = .Ctime
+        } else if c == 'u' {
+            o.time_field = .Atime
+        } else if c == 'S' {
+            o.sort = .Size
+        } else if c == 'X' {
+            o.sort = .Extension
+        } else if c == 'U' {
+            o.sort = .None
+        } else if c == 'v' {
+            o.sort = .Natural
+        } else if c == 'h' {
+            o.human = true
+        } else if c == 'i' {
+            o.inode = true
+        } else if c == 's' {
+            o.blocks = true
+        } else if c == 'F' {
+            o.classify = true
+        } else if c == 'p' {
+            o.slash = true
+        } else if c == 'm' {
+            o.format = .Comma
+        } else if c == 'C' {
+            o.format = .Columns
+        } else if c == 'x' {
+            o.format = .Across
+        } else if c == 'L' {
+            o.deref = .All
+        } else if c == 'H' {
+            o.deref = .Args
+        } else if c == 'T' {
+            o.tree = true
+        } else if c == 'w' {
+            let v = if k + 1 < a.len() { a[k + 1..] } else if i + 1 < args.len() { i += 1; args[i] } else { "" }
+            if v.len() == 0 {
+                set_error(mut o, "option requires an argument -- 'w'")
+            } else {
+                let n = try { std.num.parse_u64(v)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+                if n == std.u64.MAX {
+                    set_error(mut o, "invalid argument '$v' for '-w'")
+                } else {
+                    o.width = n
+                    o.width_set = true
+                }
+                k = a.len()
+            }
+        } else if c == 'I' {
+            let v = if k + 1 < a.len() { a[k + 1..] } else if i + 1 < args.len() { i += 1; args[i] } else { "" }
+            if v.len() == 0 {
+                set_error(mut o, "option requires an argument -- 'I'")
+            } else {
+                o.ignore.push(v.clone())
+                k = a.len()
+            }
+        } else {
+            let ch = a[k..k + 1]
+            set_error(mut o, "invalid option -- '$ch'")
+        }
+        k += 1
+    }
+}
+
+pub fn help_text() -> str {
+    """
+Usage: bls [OPTION]... [FILE]...
+List information about the FILEs (the current directory by default).
+
+Core options:
+  -a, --all                  do not ignore entries starting with .
+  -A, --almost-all           do not list implied . and ..
+  -d, --directory            list directories themselves, not their contents
+  -R, --recursive            list subdirectories recursively
+  -r, --reverse              reverse order while sorting
+  -t                         sort by time, newest first
+  -c                         with -lt: sort/show by ctime
+  -u                         with -lt: sort/show by atime
+  -S                         sort by file size, largest first
+  -X                         sort by extension
+  -U                         do not sort; list entries in directory order
+  -v                         natural (version) sort
+  -h, --human-readable       print sizes like 1K 234M 2G
+      --si                   use powers of 1000, not 1024
+  -i, --inode                print the index number of each file
+  -s, --size                 print the allocated size of each file, in 1K blocks
+  -F, --classify             append indicator (one of */=@|) to entries
+  -p, --file-type            append / to directories
+  -m                         fill width with a comma separated list of entries
+  -C                         list entries by columns
+  -x                         list entries by lines instead of by columns
+  -1                         list one file per line
+      --width=COLS, -w COLS  set output width
+  -I, --ignore=PATTERN       do not list implied entries matching shell PATTERN
+      --hide=PATTERN          do not list implied entries matching shell PATTERN
+
+Long format:
+  -l                         use a long listing format
+  -n, --numeric-uid-gid    like -l, but list numeric user and group IDs
+  -g                         like -l, but do not list owner
+  -o                         like -l, but do not list group
+  -G, --no-group            in a long listing, don't print group names
+      --full-time            like -l --time-style=full-iso
+      --time=WORD           select time field to show: atime, ctime, mtime
+      --time-style=STYLE    full-iso, long-iso, iso, locale, or +FORMAT
+
+Display:
+      --color[=WHEN]        colorize names and long-format fields (always, auto, never)
+      --icons[=WHEN]        show file-type icons (always, auto, never; default never)
+      --hyperlink[=WHEN]    hyperlink file names (always, auto, never)
+      --quoting-style=STYLE literal, shell, shell-always, shell-escape,
+                             shell-escape-always, c, escape
+      --group-directories-first
+                             group directories before files
+      --tabsize=COLS       assume tab stops every COLS columns (default 8; 0 disables tabs)
+  -L, --dereference          show information for symlink targets
+  -H, --dereference-command-line
+                             follow symlinks listed on the command line
+
+bls extensions:
+  -T, --tree[=DEPTH]       draw a tree instead of a flat listing
+      --depth=N            maximum tree depth (1 = direct children)
+      --git[=WHEN]         show git branch and per-entry status
+      --hash[=ALGO]        show a short content hash (blake3, xxh64)
+      --sort=WORD          name, time, size, extension, natural, none
+      --json                emit a machine-readable JSON document
+      --summary             print counts and total size after each listing
+      --du                  show recursive apparent size for directories
+
+      --help                display this help and exit
+      --version             output version information and exit
+"""
+}
+
+pub fn version_text() -> str {
+    "bls $VERSION\n"
+}

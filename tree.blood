@@ -1,0 +1,205 @@
+namespace bls
+
+pub struct TreeResult {
+    text: str
+    summary: Summary
+    errors: Vec<str>
+}
+
+pub struct TreeBuild {
+    entries: Vec<Entry>
+    errors: Vec<str>
+}
+
+/// Recursively builds the tree for `dir`. `rel_prefix` is the directory's path
+/// relative to the directory git status was loaded for (empty at the top).
+/// `remaining` counts levels left below `dir` when `depth_limited` is set.
+pub fn build_tree(
+    dir: str,
+    rel_prefix: str,
+    remaining: u64,
+    depth_limited: bool,
+    o: Options,
+    gs: GitStatus,
+    ancestors: Vec<str>,
+    mut errors: Vec<str>,
+) -> Vec<Entry> needs { std.sys.Fs, std.os.Libc } {
+    let listing = Listing.new()
+    try {
+        listing = list_dir(dir, o, false, o.deref == .All, true, true)?
+    } catch {
+        std.sys.IoError { kind } => {
+            errors.push("cannot open directory '${dir}': ${std.sys.IoKind.message(kind)}")
+            return []
+        }
+    }
+    for msg in listing.errors {
+        errors.push(msg.clone())
+    }
+    let out: Vec<Entry> = []
+    for e in move listing.entries {
+        let rel = if rel_prefix.len() == 0 {
+            e.name.clone()
+        } else {
+            "$rel_prefix/${e.name}"
+        }
+        if o.git != .Never {
+            e.git = gs.token(rel, e.info.kind == .Dir)
+        }
+        if o.hash && e.info.kind == .File {
+            e.hash = bls.hash_file(e.path, o.hash_algo)
+        }
+        if e.info.kind == .Dir && e.name != "." && e.name != ".." {
+            let key = bls.dir_key(e.info)
+            if ancestors.contains(key) {
+                errors.push("${e.path}: not listing already-listed directory")
+            } else if !depth_limited || remaining > 1 {
+                let next_anc = ancestors.clone()
+                next_anc.push(key)
+                let next = if depth_limited { remaining - 1 } else { 0 }
+                let kids = bls.build_tree(e.path, rel, next, depth_limited, o, gs, next_anc, mut errors)
+                if o.du {
+                    e.du_size = bls.tree_children_size(kids)
+                }
+                e.children = kids
+            } else if o.du {
+                e.du_size = bls.dir_apparent_size(e.path)
+            }
+        }
+        out.push(e)
+    }
+    bls.sort_entries(mut out, o)
+    out
+}
+
+pub fn tree_children_size(entries: Vec<Entry>) -> u64 {
+    let total: u64 = 0
+    for e in entries {
+        if e.info.kind == .Dir {
+            total += e.du_size
+        } else {
+            total += e.info.size
+        }
+    }
+    total
+}
+
+pub fn tree_summary(entries: Vec<Entry>) -> Summary {
+    let s = Summary.new()
+    for e in entries {
+        s.add_entry(e)
+        if e.children.len() > 0 {
+            let cs = bls.tree_summary(e.children)
+            s.files += cs.files
+            s.dirs += cs.dirs
+            s.links += cs.links
+            s.others += cs.others
+            s.total_size += cs.total_size
+        }
+    }
+    s
+}
+
+pub fn tree_add_widths(mut w: LongWidths, entries: Vec<Entry>, c: Ctx) {
+    for e in entries {
+        w.add(e, c)
+        if e.children.len() > 0 {
+            bls.tree_add_widths(mut w, e.children, c)
+        }
+    }
+}
+
+pub fn tree_prefix_widths(entries: Vec<Entry>, o: Options) -> PrefixWidths {
+    let w = PrefixWidths { inode_w: 0, blocks_w: 0 }
+    bls.tree_add_prefix_widths(mut w, entries, o)
+    w
+}
+
+priv fn tree_add_prefix_widths(mut w: PrefixWidths, entries: Vec<Entry>, o: Options) {
+    for e in entries {
+        if o.inode {
+            let n = bls.decimal(e.info.inode).len()
+            if n > w.inode_w {
+                w.inode_w = n
+            }
+        }
+        if o.blocks {
+            let n = bls.blocks_text(e.info.blocks, o).len()
+            if n > w.blocks_w {
+                w.blocks_w = n
+            }
+        }
+        if e.children.len() > 0 {
+            bls.tree_add_prefix_widths(mut w, e.children, o)
+        }
+    }
+}
+
+pub fn connector(is_last: bool) -> str {
+    if is_last {
+        "\u{2514}\u{2500}\u{2500} "
+    } else {
+        "\u{251c}\u{2500}\u{2500} "
+    }
+}
+
+pub fn child_prefix(prefix: str, is_last: bool) -> str {
+    if is_last {
+        "${prefix}    "
+    } else {
+        "${prefix}\u{2502}   "
+    }
+}
+
+/// Appends tree lines for `entries` to `out`.
+pub fn render_tree_lines(
+    entries: Vec<Entry>,
+    c: Ctx,
+    w: LongWidths,
+    pw: PrefixWidths,
+    prefix: str,
+    mut out: str,
+) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let n = entries.len()
+    for i in 0..n {
+        let e = entries[i]
+        let is_last = i + 1 == n
+        let raw_prefix = "${prefix}${bls.connector(is_last)}"
+        let line_prefix = if c.theme.color {
+            bls.paint("2", raw_prefix, true)
+        } else {
+            raw_prefix
+        }
+        if c.o.format == .Long {
+            out.push(bls.render_long_row_prefixed(e, w, c, line_prefix)?)
+        } else {
+            out.push(bls.prefix_text(e, pw, c.o))
+            out.push(line_prefix)
+            out.push(bls.styled_name(e, c))
+            out.push(bls.plain_git_suffix(e, c))
+        }
+        out.push("\n")
+        if e.children.len() > 0 {
+            let cp = bls.child_prefix(prefix, is_last)
+            bls.render_tree_lines(e.children, c, w, pw, cp, mut out)?
+        }
+    }
+}
+
+pub fn render_tree(dir: str, c: Ctx, gs: GitStatus) -> TreeResult needs { std.sys.Fs, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let errors: Vec<str> = []
+    let ancestors: Vec<str> = []
+    if bls.path_key(dir) is .Some(k) {
+        ancestors.push(k.clone())
+    }
+    let entries = bls.build_tree(dir, "", c.o.depth, c.o.depth_set, c.o, gs, ancestors, mut errors)
+    let w = LongWidths.new()
+    if c.o.format == .Long {
+        bls.tree_add_widths(mut w, entries, c)
+    }
+    let pw = bls.tree_prefix_widths(entries, c.o)
+    let out = ""
+    bls.render_tree_lines(entries, c, w, pw, "", mut out)?
+    let summary = bls.tree_summary(entries)
+    TreeResult { text: out, summary: summary, errors: errors }
+}

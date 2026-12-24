@@ -1,0 +1,72 @@
+namespace bls
+
+priv fn push_hex_byte(mut out: str, b: u8) {
+    std.text.push_scalar(mut out, bls.hex_digit((b >> 4) & 0xf).to_u32())
+    std.text.push_scalar(mut out, bls.hex_digit(b & 0xf).to_u32())
+}
+
+/// Short content hash of a regular file (streamed; never reads it whole).
+/// BLAKE3 returns 12 hex digits, XXH64 returns all 16. Empty on I/O error.
+pub fn hash_file(path: str, algo: HashAlgo) -> str needs { std.sys.Fs } {
+    let fd = try {
+        std.sys.Fs.open(path, .Read)?
+    } catch {
+        std.sys.IoError { .. } => return ""
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    if algo == .Blake3 {
+        let h = std.hash.Blake3.new()
+        while true {
+            let n = try {
+                std.sys.Fs.read_some(fd, mut buf)?
+            } catch {
+                std.sys.IoError { .. } => return ""
+            }
+            if n == 0 {
+                break
+            }
+            std.hash.Blake3.update(mut h, buf.view_of())
+            buf.clear()
+        }
+        let digest = std.hash.Blake3.finish(h)
+        let out = ""
+        for i in 0..6 {
+            bls.push_hex_byte(mut out, digest[i])
+        }
+        return out
+    }
+    let h = std.hash.Xxh64.new(0)
+    while true {
+        let n = try {
+            std.sys.Fs.read_some(fd, mut buf)?
+        } catch {
+            std.sys.IoError { .. } => return ""
+        }
+        if n == 0 {
+            break
+        }
+        std.hash.Xxh64.update(mut h, buf.view_of())
+        buf.clear()
+    }
+    let v = std.hash.Xxh64.finish(h)
+    let out = ""
+    for k in 0..8 {
+        let shift = (7 - k) * 8
+        let b = ((v >> shift) & 255).to_u8()
+        bls.push_hex_byte(mut out, b)
+    }
+    out
+}
+
+/// Fills the --hash column for regular files of a listing.
+pub fn fill_hashes(mut entries: Vec<Entry>, o: Options) needs { std.sys.Fs } {
+    if !o.hash {
+        return
+    }
+    for e in mut entries {
+        if e.info.kind == .File {
+            e.hash = bls.hash_file(e.path, o.hash_algo)
+        }
+    }
+}
