@@ -1,0 +1,560 @@
+namespace bls
+
+/// Colors (from LS_COLORS), file-type icons and display toggles.
+pub struct Theme {
+    di: str
+    ln: str
+    ex: str
+    fi: str
+    or: str
+    mi: str
+    su: str
+    sg: str
+    tw: str
+    ow: str
+    st: str
+    bd: str
+    cd: str
+    pi: str
+    so: str
+    do: str
+    rs: str
+    mh: str
+    exts: Map<str, str>
+    color: bool
+    icons: bool
+}
+
+pub const DEFAULT_LS_COLORS: str = "rs=0:di=01;34:ln=01;36:mh=00:pi=40;33:so=01;35:do=01;35:bd=40;33;01:cd=40;33;01:or=40;31;01:mi=00:su=37;41:sg=30;43:ca=00:tw=30;42:ow=34;42:st=37;44:ex=01;32"
+
+pub fn Theme.new() -> Theme {
+    Theme {
+        di: "01;34",
+        ln: "01;36",
+        ex: "01;32",
+        fi: "",
+        or: "40;31;01",
+        mi: "00",
+        su: "37;41",
+        sg: "30;43",
+        tw: "30;42",
+        ow: "34;42",
+        st: "37;44",
+        bd: "40;33;01",
+        cd: "40;33;01",
+        pi: "40;33",
+        so: "01;35",
+        do: "01;35",
+        rs: "0",
+        mh: "00",
+        exts: Map.new(),
+        color: false,
+        icons: false,
+    }
+}
+
+/// Parses an LS_COLORS specification over the built-in GNU-style defaults.
+pub fn Theme.from_ls_colors(spec: str) -> Theme {
+    let t = Theme.new()
+    for part in spec.split(":") {
+        if part.len() == 0 {
+            continue
+        }
+        let eq: Option<u64> = .None
+        for j in 0..part.len() {
+            if part.byte(j) == '=' {
+                eq = .Some(j)
+                break
+            }
+        }
+        if eq is .Some(pos) {
+            let key = part[0..pos]
+            let val = part[pos + 1..].clone()
+            if key.len() > 1 && key.byte(0) == '*' && key.byte(1) == '.' {
+                let ext_part = key[1..].clone()
+                t.exts.insert(std.text.ascii_lower_str(ext_part).clone(), val)
+            } else if key == "di" {
+                t.di = val
+            } else if key == "ln" {
+                t.ln = val
+            } else if key == "ex" {
+                t.ex = val
+            } else if key == "fi" {
+                t.fi = val
+            } else if key == "or" {
+                t.or = val
+            } else if key == "mi" {
+                t.mi = val
+            } else if key == "su" {
+                t.su = val
+            } else if key == "sg" {
+                t.sg = val
+            } else if key == "tw" {
+                t.tw = val
+            } else if key == "ow" {
+                t.ow = val
+            } else if key == "st" {
+                t.st = val
+            } else if key == "bd" {
+                t.bd = val
+            } else if key == "cd" {
+                t.cd = val
+            } else if key == "pi" {
+                t.pi = val
+            } else if key == "so" {
+                t.so = val
+            } else if key == "do" {
+                t.do = val
+            } else if key == "rs" {
+                t.rs = val
+            } else if key == "mh" {
+                t.mh = val
+            }
+        }
+    }
+    t
+}
+
+/// Reads LS_COLORS from the environment, falling back to the built-in GNU
+/// default palette. `color` / `icons` turn the respective output on.
+priv fn load_theme(color: bool, icons: bool) -> Theme needs { std.sys.Env } {
+    let spec = std.sys.Env.var("LS_COLORS")
+    let t = match spec {
+        .Some(s) => Theme.from_ls_colors(s),
+        .None => Theme.from_ls_colors(DEFAULT_LS_COLORS),
+    }
+    t.color = color
+    t.icons = icons
+    t
+}
+
+priv fn has_byte(name: str, c: u8) -> bool {
+    for i in 0..name.len() {
+        if name.byte(i) == c {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_control(name: str) -> bool {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 0x20 || c == 0x7f {
+            return true
+        }
+    }
+    false
+}
+
+priv fn shell_safe(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '#' || c == '%' || c == '+' || c == ',' || c == '-' || c == '.' || c == '/' ||
+        c == ':' || c == '@' || c == ']' || c == '_' || c == '}' || c == '~'
+}
+
+priv fn shell_safe_str(s: str) -> bool {
+    for i in 0..s.len() {
+        if !shell_safe(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Appends one `$'...'` segment for control bytes.
+priv fn push_dollar_escape(mut out: str, c: u8) {
+    out.push("$'")
+    if c == '\n' {
+        out.push("\\n")
+    } else if c == '\t' {
+        out.push("\\t")
+    } else if c == '\r' {
+        out.push("\\r")
+    } else if c == '\\' {
+        out.push("\\\\")
+    } else if c == '\'' {
+        out.push("\\'")
+    } else {
+        out.push("\\x")
+        let d1 = (c >> 4) & 0xf
+        let d2 = c & 0xf
+        std.text.push_scalar(mut out, bls.hex_digit(d1).to_u32())
+        std.text.push_scalar(mut out, bls.hex_digit(d2).to_u32())
+    }
+    out.push("'")
+}
+
+pub fn hex_digit(v: u8) -> u8 {
+    if v < 10 {
+        '0' + v
+    } else {
+        'a' + (v - 10)
+    }
+}
+
+/// Quotes a name according to the selected GNU quoting style.
+pub fn quote_name(name: str, style: Quoting, is_tty: bool) -> str {
+    let st = style
+    if st == .Auto {
+        st = if is_tty { .ShellEscape } else { .Literal }
+    }
+    match st {
+        .Literal => name.clone(),
+        .Shell => bls.quote_shell(name, false, false),
+        .ShellAlways => bls.quote_shell_always(name, false),
+        .ShellEscape => bls.quote_shell(name, true, false),
+        .ShellEscapeAlways => bls.quote_shell_always(name, true),
+        .C => bls.quote_c(name),
+        .Escape => bls.quote_escape(name),
+        .Auto => name.clone(),
+    }
+}
+
+priv fn quote_shell_always(name: str, escape: bool) -> str {
+    if escape && has_control(name) {
+        return bls.quote_shell(name, true, true)
+    }
+    bls.quote_plain_wrap(name)
+}
+
+priv fn quote_plain_wrap(name: str) -> str {
+    if has_byte(name, '\'') && !has_byte(name, '"') && !has_byte(name, '$') && !has_byte(name, '`') && !has_byte(name, '\\') {
+        return "\"$name\""
+    }
+    let out = "'"
+    for c in name.chars() {
+        if c == '\'' {
+            out.push("'\\''")
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("'")
+    out
+}
+
+priv fn quote_shell(name: str, escape: bool, always: bool) -> str {
+    if !always && !escape && !has_control(name) && shell_safe_str(name) {
+        return name.clone()
+    }
+    if !escape {
+        if !has_control(name) && shell_safe_str(name) {
+            return name.clone()
+        }
+        return bls.quote_plain_wrap(name)
+    }
+    if !has_control(name) {
+        if shell_safe_str(name) {
+            return name.clone()
+        }
+        return bls.quote_plain_wrap(name)
+    }
+    // Mixed printable runs and control characters: 'run'$'\n''run'
+    let out = ""
+    let run = ""
+    let in_run = false
+    for c in name.chars() {
+        if c < 0x20 || c == 0x7f {
+            if in_run {
+                out.push(bls.quote_run(run))
+                run = ""
+                in_run = false
+            }
+            bls.push_dollar_escape(mut out, c.to_u8())
+        } else {
+            std.text.push_scalar(mut run, c)
+            in_run = true
+        }
+    }
+    if in_run {
+        out.push(bls.quote_run(run))
+    }
+    if out.len() == 0 {
+        return "''"
+    }
+    out
+}
+
+priv fn quote_run(run: str) -> str {
+    if has_byte(run, '\'') && !has_byte(run, '"') && !has_byte(run, '$') && !has_byte(run, '`') && !has_byte(run, '\\') {
+        return "\"$run\""
+    }
+    let out = "'"
+    for c in run.chars() {
+        if c == '\'' {
+            out.push("'\\''")
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("'")
+    out
+}
+
+priv fn quote_c(name: str) -> str {
+    let out = "\""
+    for c in name.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c < 0x20 || c == 0x7f {
+            out.push("\\")
+            std.text.push_scalar(mut out, ('0' + ((c >> 6) & 7).to_u8()).to_u32())
+            std.text.push_scalar(mut out, ('0' + ((c >> 3) & 7).to_u8()).to_u32())
+            std.text.push_scalar(mut out, ('0' + (c & 7).to_u8()).to_u32())
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn quote_escape(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c == '\n' {
+            out.push("\\n")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == ' ' {
+            out.push("\\ ")
+        } else if c < 0x20 || c == 0x7f {
+            out.push("\\")
+            std.text.push_scalar(mut out, ('0' + ((c >> 6) & 7).to_u8()).to_u32())
+            std.text.push_scalar(mut out, ('0' + ((c >> 3) & 7).to_u8()).to_u32())
+            std.text.push_scalar(mut out, ('0' + (c & 7).to_u8()).to_u32())
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// The visible width of a UTF-8 string in terminal cells.
+pub fn display_width(s: str) -> u64 {
+    let w: u64 = 0
+    for c in s.chars() {
+        w += std.text.char_width(c)
+    }
+    w
+}
+
+/// The color code for an entry, or empty for default.
+pub fn Theme.color_code(t: Theme, e: Entry) -> str {
+    let mode = e.info.mode
+    if e.info.kind == .Dir {
+        if (mode & 0o1000) != 0 && (mode & 0o0002) != 0 {
+            return t.tw.clone()
+        }
+        if (mode & 0o0002) != 0 {
+            return t.ow.clone()
+        }
+        if (mode & 0o1000) != 0 {
+            return t.st.clone()
+        }
+        return t.di.clone()
+    }
+    if e.info.kind == .Symlink {
+        return if e.link_broken { t.or.clone() } else { t.ln.clone() }
+    }
+    if e.info.kind == .Fifo {
+        return t.pi.clone()
+    }
+    if e.info.kind == .Socket {
+        return t.so.clone()
+    }
+    if e.info.kind == .CharDev {
+        return t.cd.clone()
+    }
+    if e.info.kind == .BlockDev {
+        return t.bd.clone()
+    }
+    if e.info.kind == .File {
+        if (mode & 0o4000) != 0 {
+            return t.su.clone()
+        }
+        if (mode & 0o2000) != 0 {
+            return t.sg.clone()
+        }
+        if (mode & 0o111) != 0 {
+            return t.ex.clone()
+        }
+        let ext_color = bls.suffix_color(t, e.name)
+        if ext_color.len() > 0 {
+            return ext_color
+        }
+        return t.fi.clone()
+    }
+    ""
+}
+
+/// Longest suffix from `*.SUFFIX` LS_COLORS entries that matches the name.
+priv fn suffix_color(t: Theme, name: str) -> str {
+    let i = name.len()
+    while i > 0 {
+        i -= 1
+        if name.byte(i) == '.' {
+            let raw = name[i..].clone()
+            let suffix = std.text.ascii_lower_str(raw).clone()
+            if t.exts.lookup(suffix) is .Some(v) {
+                return v
+            }
+        }
+    }
+    ""
+}
+
+pub fn paint(code: str, text: str, enabled: bool) -> str {
+    if !enabled || code.len() == 0 {
+        return text.clone()
+    }
+    "\x1b[${code}m$text\x1b[0m"
+}
+
+/// Nerd Font icon for an entry (without the separating space).
+pub fn icon_for(e: Entry) -> str {
+    if e.info.kind == .Dir {
+        let low = std.text.ascii_lower_str(e.name)
+        if low == ".git" {
+            return "\u{e702}"
+        }
+        if low == ".github" {
+            return "\u{e702}"
+        }
+        return "\u{f07b}"
+    }
+    if e.info.kind == .Symlink {
+        return "\u{f0c1}"
+    }
+    if e.info.kind == .Fifo || e.info.kind == .Socket || e.info.kind == .CharDev || e.info.kind == .BlockDev {
+        return "\u{f15b}"
+    }
+    let low = std.text.ascii_lower_str(e.name)
+    if low == "makefile" || low == "gnumakefile" {
+        return "\u{e779}"
+    }
+    if low == "dockerfile" || low == "containerfile" {
+        return "\u{f308}"
+    }
+    if low == "license" || low == "license.md" || low == "copying" {
+        return "\u{e60a}"
+    }
+    if low == ".gitignore" || low == ".gitattributes" || low == ".gitmodules" {
+        return "\u{e702}"
+    }
+    let ext = std.text.ascii_lower_str(bls.extension_of(e.name))
+    if ext == "rs" {
+        return "\u{e7a8}"
+    }
+    if ext == "blood" {
+        return "\u{f0c3}"
+    }
+    if ext == "py" || ext == "pyi" {
+        return "\u{e606}"
+    }
+    if ext == "js" || ext == "mjs" || ext == "cjs" {
+        return "\u{e60c}"
+    }
+    if ext == "ts" || ext == "mts" || ext == "cts" {
+        return "\u{e628}"
+    }
+    if ext == "jsx" || ext == "tsx" {
+        return "\u{e7ba}"
+    }
+    if ext == "go" {
+        return "\u{e627}"
+    }
+    if ext == "c" || ext == "h" {
+        return "\u{e61e}"
+    }
+    if ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" {
+        return "\u{e61d}"
+    }
+    if ext == "md" || ext == "markdown" {
+        return "\u{e609}"
+    }
+    if ext == "json" || ext == "jsonc" {
+        return "\u{e60b}"
+    }
+    if ext == "toml" {
+        return "\u{e6b2}"
+    }
+    if ext == "yaml" || ext == "yml" {
+        return "\u{e615}"
+    }
+    if ext == "xml" || ext == "html" || ext == "htm" {
+        return "\u{f121}"
+    }
+    if ext == "css" || ext == "scss" || ext == "sass" {
+        return "\u{e749}"
+    }
+    if ext == "sh" || ext == "bash" || ext == "zsh" || ext == "fish" {
+        return "\u{e795}"
+    }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "bz2" || ext == "7z" || ext == "zst" || ext == "tgz" {
+        return "\u{f06eb}"
+    }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "gif" || ext == "webp" || ext == "svg" || ext == "bmp" {
+        return "\u{f02e9}"
+    }
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "ogg" || ext == "m4a" {
+        return "\u{f076a}"
+    }
+    if ext == "mp4" || ext == "mkv" || ext == "mov" || ext == "webm" || ext == "avi" {
+        return "\u{f0567}"
+    }
+    if ext == "pdf" {
+        return "\u{f0226}"
+    }
+    if ext == "txt" || ext == "log" {
+        return "\u{f0219}"
+    }
+    if ext == "lock" {
+        return "\u{f033e}"
+    }
+    if e.info.kind == .File && (e.info.mode & 0o111) != 0 {
+        return "\u{f489}"
+    }
+    "\u{f15b}"
+}
+
+/// Width of the icon cell: the glyph plus one separating space.
+pub fn icon_width(icon: str) -> u64 {
+    if icon.len() == 0 {
+        0
+    } else {
+        bls.display_width(icon) + 1
+    }
+}
+
+/// Appends the classifier suffix (`-F` / `-p`) for an entry.
+pub fn push_classify(mut out: str, e: Entry, o: Options) {
+    if o.classify {
+        if e.info.kind == .Dir {
+            out.push("/")
+        } else if e.info.kind == .Symlink {
+            out.push("@")
+        } else if e.info.kind == .Fifo {
+            out.push("|")
+        } else if e.info.kind == .Socket {
+            out.push("=")
+        } else if e.info.kind == .File && (e.info.mode & 0o111) != 0 {
+            out.push("*")
+        }
+    } else if o.slash && e.info.kind == .Dir {
+        out.push("/")
+    }
+}

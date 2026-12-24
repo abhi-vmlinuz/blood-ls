@@ -1,0 +1,61 @@
+namespace bls
+
+/// uid -> user name and gid -> group name, read once from /etc/passwd and
+/// /etc/group. Unknown IDs are rendered numerically by the caller.
+pub struct UserDb {
+    users: Map<u64, str>
+    groups: Map<u64, str>
+}
+
+pub fn UserDb.new() -> UserDb {
+    UserDb { users: Map.new(), groups: Map.new() }
+}
+
+priv fn load_id_map(path: str) -> Map<u64, str> needs { std.sys.Fs } {
+    let m = Map.new()
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return m,
+        std.Malformed { .. } => return m,
+    }
+    for line in text.lines() {
+        if line.len() == 0 || line.byte(0) == '#' {
+            continue
+        }
+        let fields = line.split(":")
+        if fields.len() >= 3 {
+            let id = try {
+                std.num.parse_u64(fields[2])?
+            } catch {
+                std.Malformed { .. } => continue,
+                std.Overflow { .. } => continue
+            }
+            m.insert(id, fields[0].clone())
+        }
+    }
+    m
+}
+
+pub fn UserDb.load() -> UserDb needs { std.sys.Fs } {
+    UserDb {
+        users: bls.load_id_map("/etc/passwd"),
+        groups: bls.load_id_map("/etc/group"),
+    }
+}
+
+pub fn UserDb.user(db: UserDb, uid: u32) -> str {
+    let k = uid.to_u64()
+    match db.users.lookup(k) {
+        .Some(name) => name,
+        .None => "",
+    }
+}
+
+pub fn UserDb.group(db: UserDb, gid: u32) -> str {
+    let k = gid.to_u64()
+    match db.groups.lookup(k) {
+        .Some(name) => name,
+        .None => "",
+    }
+}

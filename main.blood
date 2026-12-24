@@ -1,0 +1,528 @@
+namespace bls
+
+/// Resolved options plus runtime facts.
+priv fn resolve_ctx(o: Options) -> Ctx needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let opts = o.clone()
+    let tty = std.sys.Stdio.is_tty(1)
+    if opts.hash && opts.format == .Auto {
+        opts.format = .Long
+    }
+    if opts.format == .Auto {
+        opts.format = if tty { .Columns } else { .Single }
+    }
+    let width: u64 = opts.width
+    if !opts.width_set {
+        width = 0
+        let env_cols = std.sys.Env.var("COLUMNS")
+        if env_cols is .Some(s) {
+            width = try {
+                std.num.parse_u64(s.trim())?
+            } catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0
+            }
+        }
+        if width == 0 && tty {
+            let ws = try {
+                std.os.term_winsize(1)?
+            } catch {
+                std.os.Errno { .. } => std.sys.Winsize { rows: 0, cols: 0, x_pixels: 0, y_pixels: 0 }
+            }
+            if ws.cols > 0 {
+                width = ws.cols.to_u64()
+            }
+        }
+        if width == 0 {
+            width = 80
+        }
+    }
+    let now_ns = std.time.wall_ns()
+    let now_sec = now_ns / 1_000_000_000
+    let color_on = opts.color.enabled(tty)
+    let icons_on = opts.icons.enabled(tty)
+    let theme = load_theme(color_on, icons_on)
+    let users = if opts.format == .Long || opts.json {
+        UserDb.load()
+    } else {
+        UserDb.new()
+    }
+    let cwd = match std.sys.Env.var("PWD") {
+        .Some(p) => p.clone(),
+        .None => "",
+    }
+    Ctx { o: opts, theme: theme, tty: tty, width: width, now_sec: now_sec, users: users, cwd: cwd }
+}
+
+/// Whether an operand should be listed as a directory.
+priv fn operand_is_dir(
+    info: StatInfo,
+    path: str,
+    o: Options,
+    followed: bool,
+) -> bool needs { std.os.Libc } {
+    if o.directory {
+        return false
+    }
+    if info.kind == .Dir {
+        return true
+    }
+    if info.kind == .Symlink && !followed && o.format != .Long {
+        let target = try {
+            bls.stat_follow_info(path)?
+        } catch {
+            std.os.Errno { .. } => return false
+        }
+        return target.kind == .Dir
+    }
+    false
+}
+
+priv fn add_err(mut status: u8, code: u8) {
+    if code > status {
+        status = code
+    }
+}
+
+priv fn print_cli_error(op: str, msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${PROGRAM_NAME}: cannot access '${op}': ${msg}")
+}
+
+/// Renders one flat or tree directory listing into `out`.
+/// `header` prints `display:` first; `is_operand` selects exit code 2 vs 1.
+priv fn list_dir_into(
+    mut out: str,
+    mut status: u8,
+    mut printed: bool,
+    display: str,
+    path: str,
+    header: bool,
+    is_operand: bool,
+    c: Ctx,
+    ancestors: Vec<str>,
+) needs { std.sys.Fs, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let own_key = bls.path_key(path)
+    if own_key is .Some(k) && ancestors.contains(k) {
+        std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${path}: not listing already-listed directory")
+        add_err(mut status, 2)
+        return
+    }
+    let child_ancestors = ancestors.clone()
+    if own_key is .Some(k) {
+        child_ancestors.push(k.clone())
+    }
+    let gs = if c.o.git != .Never {
+        GitStatus.load(path)
+    } else {
+        GitStatus.new()
+    }
+    if c.o.tree {
+        let tr = bls.render_tree(path, c, gs)?
+        if tr.errors.len() > 0 && tr.text.len() == 0 {
+            for msg in tr.errors {
+                std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${msg}")
+            }
+            add_err(mut status, if is_operand { 2 } else { 1 })
+            return
+        }
+        if printed {
+            out.push("\n")
+        }
+        printed = true
+        if header {
+            out.push("${display}:\n")
+        }
+        if tr.errors.len() > 0 {
+            for msg in tr.errors {
+                std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${msg}")
+            }
+            add_err(mut status, 1)
+        }
+        if gs.branch.len() > 0 {
+            out.push("On branch ${gs.branch}\n")
+        }
+        out.push(tr.text)
+        if c.o.summary {
+            out.push(bls.summary_line(tr.summary, c))
+        }
+        return
+    }
+    let listing = Listing.new()
+    let need_stat = needs_stat(c.o, c.theme.color, c.theme.icons)
+    let need_path = need_stat || c.o.hyperlink.enabled(c.tty)
+    try {
+        listing = list_dir(path, c.o, c.o.all, c.o.deref == .All, need_stat, need_path)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("${PROGRAM_NAME}: cannot open directory '${path}': ${std.sys.IoKind.message(kind)}")
+            add_err(mut status, if is_operand { 2 } else { 1 })
+            return
+        }
+    }
+    if listing.errors.len() > 0 {
+        for msg in listing.errors {
+            std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${msg}")
+        }
+        add_err(mut status, 1)
+    }
+    let entries = listing.entries
+    bls.sort_entries(mut entries, c.o)
+    if c.o.format == .Long {
+        bls.fill_du(mut entries, c.o)
+        bls.fill_hashes(mut entries, c.o)
+    }
+    if c.o.git != .Never {
+        bls.apply_git(mut entries, gs, "")
+    }
+    if printed {
+        out.push("\n")
+    }
+    printed = true
+    if header {
+        out.push("${display}:\n")
+    }
+    if gs.branch.len() > 0 {
+        out.push("On branch ${gs.branch}\n")
+    }
+    bls.render_entries(mut out, entries, c)?
+    if c.o.summary {
+        let sum = Summary.new()
+        for e in entries {
+            sum.add_entry(e)
+        }
+        out.push(bls.summary_line(sum, c))
+    }
+    if c.o.recursive {
+        for e in entries {
+            if e.info.kind == .Dir && e.name != "." && e.name != ".." {
+                bls.list_dir_into(mut out, mut status, mut printed, e.path, e.path, true, false, c, child_ancestors)?
+            }
+        }
+    }
+}
+
+/// Sum of 512-byte `st_blocks` over a batch of entries.
+priv fn total_blocks(entries: Vec<Entry>) -> u64 {
+    let tb: u64 = 0
+    for e in entries {
+        tb += e.info.blocks
+    }
+    tb
+}
+
+/// Appends a batch of entries in the selected format (long / columns / etc).
+pub fn render_entries(mut out: str, entries: Vec<Entry>, c: Ctx) needs { std.sys.Clock } fails { std.sys.IoError } {
+    if c.o.format == .Long {
+        let w = LongWidths.from_entries(entries, c)
+        out.push(bls.total_line(w, c))
+        for e in entries {
+            out.push(bls.render_long_row(e, w, c)?)
+            out.push("\n")
+        }
+        return
+    }
+    if c.o.blocks {
+        out.push(bls.total_line_blocks(bls.total_blocks(entries), c))
+    }
+    match c.o.format {
+        .Columns => out.push(bls.render_columns(entries, c, c.width, false)),
+        .Across => out.push(bls.render_columns(entries, c, c.width, true)),
+        .Comma => out.push(bls.render_comma(entries, c, c.width)),
+        _ => out.push(bls.render_single(entries, c)),
+    }
+}
+
+/// Renders explicit file operands (no total line, as GNU ls does).
+priv fn render_operand_entries(
+    mut out: str,
+    entries: Vec<Entry>,
+    c: Ctx,
+) needs { std.sys.Clock } fails { std.sys.IoError } {
+    if c.o.format == .Long {
+        let w = LongWidths.from_entries(entries, c)
+        for e in entries {
+            out.push(bls.render_long_row(e, w, c)?)
+            out.push("\n")
+        }
+    } else if c.o.format == .Columns {
+        out.push(bls.render_columns(entries, c, c.width, false))
+    } else if c.o.format == .Across {
+        out.push(bls.render_columns(entries, c, c.width, true))
+    } else if c.o.format == .Comma {
+        out.push(bls.render_comma(entries, c, c.width))
+    } else {
+        out.push(bls.render_single(entries, c))
+    }
+}
+
+/// Collects directory entries for JSON (tree or flat).
+priv fn json_entries_for_dir(
+    path: str,
+    c: Ctx,
+    gs: GitStatus,
+    mut status: u8,
+) -> Vec<Entry> needs { std.sys.Fs, std.os.Libc, std.sys.Stdio } {
+    if c.o.tree {
+        let errors: Vec<str> = []
+        let ancestors: Vec<str> = []
+        if bls.path_key(path) is .Some(k) {
+            ancestors.push(k.clone())
+        }
+        let entries = bls.build_tree(path, "", c.o.depth, c.o.depth_set, c.o, gs, ancestors, mut errors)
+        if errors.len() > 0 {
+            for msg in errors {
+                std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${msg}")
+            }
+            add_err(mut status, 2)
+        }
+        return entries
+    }
+    let listing = Listing.new()
+    try {
+        listing = list_dir(path, c.o, c.o.all, c.o.deref == .All, true, true)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("${PROGRAM_NAME}: cannot open directory '${path}': ${std.sys.IoKind.message(kind)}")
+            add_err(mut status, 2)
+            return []
+        }
+    }
+    if listing.errors.len() > 0 {
+        for msg in listing.errors {
+            std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${msg}")
+        }
+        add_err(mut status, 1)
+    }
+    let entries = listing.entries
+    bls.sort_entries(mut entries, c.o)
+    bls.fill_du(mut entries, c.o)
+    bls.fill_hashes(mut entries, c.o)
+    if c.o.git != .Never {
+        bls.apply_git(mut entries, gs, "")
+    }
+    entries
+}
+
+priv fn json_add_dir(
+    mut groups: Vec<JsonGroup>,
+    display: str,
+    path: str,
+    c: Ctx,
+    mut status: u8,
+    ancestors: Vec<str>,
+) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Process } {
+    let own_key = bls.path_key(path)
+    if own_key is .Some(k) && ancestors.contains(k) {
+        std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${path}: not listing already-listed directory")
+        add_err(mut status, 2)
+        return
+    }
+    let child_ancestors = ancestors.clone()
+    if own_key is .Some(k) {
+        child_ancestors.push(k.clone())
+    }
+    let gs = if c.o.git != .Never {
+        GitStatus.load(path)
+    } else {
+        GitStatus.new()
+    }
+    let entries = bls.json_entries_for_dir(path, c, gs, mut status)
+    let summary = if c.o.tree {
+        bls.tree_summary(entries)
+    } else {
+        let s = Summary.new()
+        for e in entries {
+            s.add_entry(e)
+        }
+        s
+    }
+    let subdirs: Vec<str> = []
+    if c.o.recursive && !c.o.tree {
+        for e in entries {
+            if e.info.kind == .Dir && e.name != "." && e.name != ".." {
+                subdirs.push(e.path.clone())
+            }
+        }
+    }
+    groups.push(JsonGroup.new(display, move entries, gs.branch, summary))
+    for sub in subdirs {
+        bls.json_add_dir(mut groups, sub, sub, c, mut status, child_ancestors)
+    }
+}
+
+priv fn run_json(o: Options, c: Ctx) -> u8 needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, std.sys.Process } {
+    let operands: Vec<str> = []
+    if o.operands.len() == 0 {
+        operands.push(".")
+    } else {
+        for x in o.operands {
+            operands.push(x.clone())
+        }
+    }
+    let groups: Vec<JsonGroup> = []
+    let file_entries: Vec<Entry> = []
+    let status: u8 = 0
+    let ancestors: Vec<str> = []
+    for op in operands {
+        let follow = o.deref != .Never
+        let info = try {
+            if follow {
+                bls.stat_follow_info(op)?
+            } else {
+                bls.lstat_info(op)?
+            }
+        } catch {
+            std.os.Errno { code } => {
+                print_cli_error(op, std.os.Errno { code }.message())
+                add_err(mut status, 2)
+                continue
+            }
+        }
+        let is_dir = bls.operand_is_dir(info, op, o, follow)
+        if is_dir {
+            bls.json_add_dir(mut groups, op, op, c, mut status, ancestors)
+        } else {
+            let e = try {
+                load_entry(op, op, follow)?
+            } catch {
+                std.os.Errno { code } => {
+                    print_cli_error(op, std.os.Errno { code }.message())
+                    add_err(mut status, 2)
+                    continue
+                }
+            }
+            if o.hash && e.info.kind == .File {
+                e.hash = bls.hash_file(e.path, o.hash_algo)
+            }
+            if o.du && e.info.kind == .Dir {
+                e.du_size = bls.dir_apparent_size(e.path)
+            }
+            file_entries.push(e)
+        }
+    }
+    if file_entries.len() > 0 {
+        bls.sort_entries(mut file_entries, o)
+        let s = Summary.new()
+        for e in file_entries {
+            s.add_entry(e)
+        }
+        groups.push(JsonGroup.new("", move file_entries, "", s))
+    }
+    let text = bls.render_json(groups, c)
+    try {
+        std.sys.Stdio.write_out(text)?
+    } catch {
+        std.sys.IoError { .. } => return 1
+    }
+    status
+}
+
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    let parsed = bls.parse_args(args)
+    if parsed.parse_error.len() > 0 {
+        std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${parsed.parse_error}")
+        std.sys.Stdio.eprintln("Try '${PROGRAM_NAME} --help' for more information.")
+        return 2
+    }
+    if parsed.help {
+        let txt = bls.help_text()
+        return try {
+            std.sys.Stdio.write_out(txt)?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+    if parsed.version {
+        let txt = bls.version_text()
+        return try {
+            std.sys.Stdio.write_out(txt)?
+            0
+        } catch {
+            std.sys.IoError { .. } => 1
+        }
+    }
+    let c = bls.resolve_ctx(parsed)
+    if c.o.json {
+        return bls.run_json(c.o, c)
+    }
+    let operands: Vec<str> = []
+    if c.o.operands.len() == 0 {
+        operands.push(".")
+    } else {
+        for x in c.o.operands {
+            operands.push(x.clone())
+        }
+    }
+    let operand_entries: Vec<Entry> = []
+    let dirs: Vec<Entry> = []
+    let status: u8 = 0
+    for op in operands {
+        let follow = c.o.deref != .Never
+        let info = try {
+            if follow {
+                bls.stat_follow_info(op)?
+            } else {
+                bls.lstat_info(op)?
+            }
+        } catch {
+            std.os.Errno { code } => {
+                print_cli_error(op, std.os.Errno { code }.message())
+                add_err(mut status, 2)
+                continue
+            }
+        }
+        if bls.operand_is_dir(info, op, c.o, follow) {
+            dirs.push(Entry.new(op, op, info))
+        } else {
+            let e = try {
+                load_entry(op, op, follow)?
+            } catch {
+                std.os.Errno { code } => {
+                    print_cli_error(op, std.os.Errno { code }.message())
+                    add_err(mut status, 2)
+                    continue
+                }
+            }
+            operand_entries.push(e)
+        }
+    }
+    let out = ""
+    let printed = false
+    try {
+        if operand_entries.len() > 0 {
+            bls.sort_entries(mut operand_entries, c.o)
+            if c.o.format == .Long {
+                bls.fill_du(mut operand_entries, c.o)
+                bls.fill_hashes(mut operand_entries, c.o)
+            }
+            if c.o.git != .Never {
+                let gs = GitStatus.load(".")
+                for e in mut operand_entries {
+                    let rel = if e.name.starts_with("./") { e.name[2..].clone() } else { e.name.clone() }
+                    e.git = gs.token(rel, e.info.kind == .Dir)
+                }
+            }
+            bls.render_operand_entries(mut out, operand_entries, c)?
+            printed = true
+        }
+        let header = operands.len() > 1 || c.o.recursive
+        bls.sort_entries(mut dirs, c.o)
+        let ancestors: Vec<str> = []
+        for de in dirs {
+            bls.list_dir_into(mut out, mut status, mut printed, de.name, de.path, header, true, c, ancestors)?
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            add_err(mut status, 1)
+        }
+    }
+    try {
+        std.sys.Stdio.write_out(out)?
+    } catch {
+        std.sys.IoError { .. } => {
+            add_err(mut status, 1)
+        }
+    }
+    status
+}

@@ -1,0 +1,451 @@
+namespace bls
+
+priv fn mk_info(mode: u16) -> StatInfo {
+    StatInfo {
+        kind: bls.kind_of_mode(mode),
+        mode: mode,
+        size: 0,
+        blocks: 0,
+        inode: 0,
+        dev: 0,
+        rdev: 0,
+        nlink: 1,
+        uid: 0,
+        gid: 0,
+        mtime_sec: 0,
+        mtime_nsec: 0,
+        atime_sec: 0,
+        atime_nsec: 0,
+        ctime_sec: 0,
+        ctime_nsec: 0,
+    }
+}
+
+priv fn mk_entry(name: str, mode: u16) -> Entry {
+    Entry.new(name, name, bls.mk_info(mode))
+}
+
+priv fn test_ctx() -> Ctx {
+    Ctx {
+        o: Options.new(),
+        theme: Theme.new(),
+        tty: false,
+        width: 80,
+        now_sec: 1000,
+        users: UserDb.new(),
+        cwd: "/tmp",
+    }
+}
+
+priv fn datetime_utc(sec: i64) -> std.time.DateTime {
+    std.time.utc(std.time.Timestamp { ns: sec * 1000000000 })
+}
+
+test "parse_args defaults" {
+    let o = bls.parse_args([])
+    assert o.all == false && o.almost_all == false
+    assert o.format == Format.Auto
+    assert o.sort == SortKey.Name
+    assert o.time_field == TimeField.Mtime
+    assert o.color == When.Auto
+    assert o.icons == When.Never
+    assert !When.Never.enabled(true)
+    assert o.hyperlink == When.Auto
+    assert o.git == When.Never
+    assert o.depth == 0 && !o.depth_set
+    assert o.parse_error.len() == 0
+}
+
+test "parse_args bundles short flags and operands" {
+    let o = bls.parse_args(["-la", "-h", "-S", "x", "y"])
+    assert o.all && o.human
+    assert o.format == Format.Long
+    assert o.sort == SortKey.Size
+    assert o.operands.len() == 2 && o.operands[0] == "x" && o.operands[1] == "y"
+}
+
+test "parse_args short options with attached and separate values" {
+    let o = bls.parse_args(["-w40", "-I*.tmp", "-I", "*.bak", "--", "-not-an-option"])
+    assert o.width == 40
+    assert o.ignore.len() == 2
+    assert o.ignore[0] == "*.tmp" && o.ignore[1] == "*.bak"
+    assert o.operands.len() == 1 && o.operands[0] == "-not-an-option"
+}
+
+test "parse_args long required values accept separate words" {
+    let o = bls.parse_args(["--sort", "size", "--time", "atime", "--depth", "3", "--width", "50", "--hide", "*.o"])
+    assert o.sort == SortKey.Size
+    assert o.time_field == TimeField.Atime
+    assert o.depth == 3 && o.depth_set
+    assert o.width == 50
+    assert o.hide.len() == 1 && o.hide[0] == "*.o"
+}
+
+test "parse_args optional values require equals" {
+    let o = bls.parse_args(["--color=never", "--icons=always", "--hyperlink=auto", "--git=auto"])
+    assert o.color == When.Never
+    assert o.icons == When.Always
+    assert o.hyperlink == When.Auto
+    assert o.git == When.Auto
+    let p = bls.parse_args(["--tree=2", "--hash=xxh64"])
+    assert p.tree && p.depth == 2 && p.depth_set
+    assert p.hash && p.hash_algo == HashAlgo.Xxh64
+}
+
+test "parse_args optional flags without value mean always/on" {
+    let o = bls.parse_args(["--color", "--icons", "--hyperlink", "--git", "--tree", "--hash"])
+    assert o.color == When.Always
+    assert o.icons == When.Always
+    assert o.hyperlink == When.Always
+    assert o.git == When.Always
+    assert o.tree && !o.depth_set
+    assert o.hash && o.hash_algo == HashAlgo.Blake3
+}
+
+test "parse_args --si implies human and time-style" {
+    let o = bls.parse_args(["--si", "--time-style=full-iso", "--full-time"])
+    assert o.human && o.si
+    assert o.time_style == TimeStyle.FullIso
+    let custom = bls.parse_args(["--time-style=+%Y/%m/%d %H:%M"])
+    assert custom.time_style == TimeStyle.Custom && custom.time_format == "%Y/%m/%d %H:%M"
+    let w0 = bls.parse_args(["-w0"])
+    assert w0.width_set && w0.width == 0
+    let tab = bls.parse_args(["--tabsize=0"])
+    assert tab.tabsize == 0
+}
+
+test "parse_args rejects bad options" {
+    let a = bls.parse_args(["--nope"])
+    assert a.parse_error == "unrecognized option '--nope'"
+    let b = bls.parse_args(["-z"])
+    assert b.parse_error == "invalid option -- 'z'"
+    let c = bls.parse_args(["--sort=nonsense"])
+    assert c.parse_error == "invalid argument 'nonsense' for '--sort'"
+    let d = bls.parse_args(["-I"])
+    assert d.parse_error == "option requires an argument -- 'I'"
+}
+
+test "glob_match handles stars, classes and escapes" {
+    assert bls.glob_match("*.txt", "notes.txt")
+    assert !bls.glob_match("*.txt", "notes.md")
+    assert bls.glob_match("a?c", "abc")
+    assert !bls.glob_match("a?c", "abbc")
+    assert bls.glob_match("[a-c]*.log", "b-file.log")
+    assert !bls.glob_match("[!a-c]*.log", "b-file.log")
+    assert bls.glob_match("*", "anything")
+    assert bls.glob_match("a\\*b", "a*b")
+    assert !bls.glob_match("a\\*b", "axb")
+}
+
+test "natural_cmp orders numbers numerically" {
+    assert bls.natural_cmp("a2", "a10") == .Less
+    assert bls.natural_cmp("a10", "a2") == .Greater
+    assert bls.natural_cmp("a10", "a10") == .Equal
+    assert bls.natural_cmp("file1", "file2") == .Less
+    assert bls.natural_cmp("x007", "x8") == .Less
+    assert bls.natural_cmp("x", "x1") == .Less
+}
+
+test "extension_of takes the suffix after the last dot" {
+    assert bls.extension_of("a.txt") == "txt"
+    assert bls.extension_of("x.tar.gz") == "gz"
+    assert bls.extension_of(".hidden") == "hidden"
+    assert bls.extension_of("Makefile") == ""
+    assert bls.extension_of("trailing.") == ""
+}
+
+test "human_size matches GNU ls rounding" {
+    assert human_size(0, false, true) == "0"
+    assert human_size(999, false, true) == "999"
+    assert human_size(1023, false, true) == "1023"
+    assert human_size(1024, false, true) == "1.0K"
+    assert human_size(1025, false, true) == "1.1K"
+    assert human_size(1536, false, true) == "1.5K"
+    assert human_size(1580, false, true) == "1.6K"
+    assert human_size(10000, false, true) == "9.8K"
+    assert human_size(10240, false, true) == "10K"
+    assert human_size(1048575, false, true) == "1.0M"
+    assert human_size(1234567, false, true) == "1.2M"
+    assert human_size(1024, false, false) == "1024"
+}
+
+test "human_size SI uses powers of 1000" {
+    assert human_size(1000, true, true) == "1.0k"
+    assert human_size(1024, true, true) == "1.1k"
+    assert human_size(10000, true, true) == "10k"
+    assert human_size(10240, true, true) == "11k"
+    assert human_size(1234567, true, true) == "1.3M"
+}
+
+test "blocks_text humanizes allocated blocks" {
+    let o = Options.new()
+    assert bls.blocks_text(8, o) == "4"
+    assert bls.blocks_text(1, o) == "1"
+    assert bls.blocks_text(0, o) == "0"
+    let h = bls.parse_args(["-h"])
+    assert bls.blocks_text(8, h) == "4.0K"
+    let si = bls.parse_args(["--si"])
+    assert bls.blocks_text(8, si) == "4.1k"
+}
+
+test "mode_string renders all types and special bits" {
+    assert bls.mode_string(bls.mk_info(0o100644)) == "-rw-r--r--"
+    assert bls.mode_string(bls.mk_info(0o040755)) == "drwxr-xr-x"
+    assert bls.mode_string(bls.mk_info(0o120777)) == "lrwxrwxrwx"
+    assert bls.mode_string(bls.mk_info(0o010644)) == "prw-r--r--"
+    assert bls.mode_string(bls.mk_info(0o140755)) == "srwxr-xr-x"
+    assert bls.mode_string(bls.mk_info(0o020644)) == "crw-r--r--"
+    assert bls.mode_string(bls.mk_info(0o060644)) == "brw-r--r--"
+    assert bls.mode_string(bls.mk_info(0o104755)) == "-rwsr-xr-x"
+    assert bls.mode_string(bls.mk_info(0o102755)) == "-rwxr-sr-x"
+    assert bls.mode_string(bls.mk_info(0o041777)) == "drwxrwxrwt"
+    assert bls.mode_string(bls.mk_info(0o101644)) == "-rw-r--r-T"
+}
+
+test "mode_string_styled colors permission bits only when enabled" {
+    let info = bls.mk_info(0o040755)
+    assert bls.mode_string_styled(info, false) == "drwxr-xr-x"
+    let styled = bls.mode_string_styled(info, true)
+    assert styled.contains("\x1b[1;34md\x1b[0m")
+    assert styled.contains("\x1b[1;33mr\x1b[0m")
+    assert styled.contains("\x1b[1;31mw\x1b[0m")
+    assert styled.contains("\x1b[1;32mx\x1b[0m")
+    assert styled.contains("\x1b[2m-\x1b[0m")
+    let special = bls.mode_string_styled(bls.mk_info(0o104755), true)
+    assert special.contains("\x1b[1;35ms\x1b[0m")
+}
+
+test "mode_octal renders four octal digits" {
+    assert bls.mode_octal(bls.mk_info(0o100644)) == "0644"
+    assert bls.mode_octal(bls.mk_info(0o104755)) == "4755"
+    assert bls.mode_octal(bls.mk_info(0o041777)) == "1777"
+}
+
+test "format_time_civil matches GNU date styles" {
+    let dt = bls.datetime_utc(1700000000)
+    assert bls.format_time_civil(dt, 1700000000, 123456789, TimeStyle.LongIso, "", 1700000000) == "2023-11-14 22:13"
+    assert bls.format_time_civil(dt, 1700000000, 123456789, TimeStyle.Iso, "", 1700000000) == "11-14 22:13"
+    assert bls.format_time_civil(dt, 1700000000, 123456789, TimeStyle.Iso, "", 1700000000 + 40000000) == "2023-11-14 "
+    assert bls.format_time_civil(dt, 1700000000, 123456789, TimeStyle.FullIso, "", 1700000000) == "2023-11-14 22:13:20.123456789 +0000"
+    assert bls.format_time_civil(dt, 1700000000, 0, TimeStyle.Custom, "%Y/%m/%d %H:%M:%S%z", 1700000000) == "2023/11/14 22:13:20+0000"
+    assert bls.format_time_civil(dt, 1700000000, 0, TimeStyle.Locale, "", 1700000000 + 100) == "Nov 14 22:13"
+    assert bls.format_time_civil(dt, 1700000000, 0, TimeStyle.Locale, "", 1700000000 + 20000000) == "Nov 14  2023"
+}
+
+test "quote_name follows GNU quoting styles" {
+    assert bls.quote_name("plain", Quoting.Literal, false) == "plain"
+    assert bls.quote_name("with space", Quoting.Literal, false) == "with space"
+    assert bls.quote_name("with space", Quoting.Shell, false) == "'with space'"
+    assert bls.quote_name("foo#bar", Quoting.Shell, false) == "foo#bar"
+    assert bls.quote_name("a=b", Quoting.Shell, false) == "'a=b'"
+    assert bls.quote_name("it's", Quoting.Shell, false) == "\"it's\""
+    assert bls.quote_name("plain", Quoting.ShellAlways, false) == "'plain'"
+    assert bls.quote_name("new\nline", Quoting.Shell, false) == "'new\nline'"
+    assert bls.quote_name("new\nline", Quoting.ShellEscape, false) == "'new'$'\\n''line'"
+    assert bls.quote_name("tab\there", Quoting.ShellEscape, false) == "'tab'$'\\t''here'"
+    assert bls.quote_name("a*b", Quoting.C, false) == "\"a*b\""
+    assert bls.quote_name("a\tb", Quoting.C, false) == "\"a\\tb\""
+    assert bls.quote_name("with space", Quoting.Escape, false) == "with\\ space"
+}
+
+test "quote_name auto follows the terminal" {
+    assert bls.quote_name("with space", Quoting.Auto, false) == "with space"
+    assert bls.quote_name("with space", Quoting.Auto, true) == "'with space'"
+}
+
+test "display_width counts UTF-8 cells" {
+    assert bls.display_width("abc") == 3
+    assert bls.display_width("é") == 1
+    assert bls.display_width("日本語") == 6
+}
+
+test "status_from_xy maps porcelain-v2 states" {
+    assert bls.status_from_xy('.', 'M') == "M "
+    assert bls.status_from_xy('M', '.') == "M "
+    assert bls.status_from_xy('M', 'M') == "M "
+    assert bls.status_from_xy('A', '.') == "A "
+    assert bls.status_from_xy('.', 'D') == "D "
+    assert bls.status_from_xy('R', '.') == "R "
+    assert bls.status_from_xy('U', 'U') == "U "
+}
+
+test "parse_porcelain handles ordinary, rename, conflict, untracked and ignored" {
+    let rec = "# branch.head main\x001 .M N... 100644 100644 100644 aaa bbb dir/mod.txt\x002 R. N... 100644 100644 100644 aaa bbb R100 dir/new name.txt\x00dir/old name.txt\x00u UU N... 100644 100644 100644 100644 aaa bbb ccc dir/conflict.txt\x00? dir/untracked.txt\x00! dir/ignored/\x00"
+    let gs = bls.parse_porcelain(rec, "dir/")
+    assert gs.branch == "main"
+    assert gs.token("mod.txt", false) == "M "
+    assert gs.token("new name.txt", false) == "R "
+    assert gs.token("conflict.txt", false) == "U "
+    assert gs.token("untracked.txt", false) == "??"
+    assert gs.token("ignored", true) == "!!"
+    assert gs.token("mod.txt", false) == gs.token("mod.txt", false)
+}
+
+test "strip_git_prefix makes paths relative to the listed directory" {
+    let a = bls.strip_git_prefix("sub/new.txt", "sub/")
+    assert a is .Some(x) && x == "new.txt"
+    let b = bls.strip_git_prefix("a.txt", "")
+    assert b is .Some(x) && x == "a.txt"
+    let c = bls.strip_git_prefix("other/x", "sub/")
+    assert c is .None
+    let d = bls.strip_git_prefix("sub/ignored/", "sub/")
+    assert d is .Some(x) && x == "ignored"
+}
+
+test "GitStatus.token aggregates directory statuses by priority" {
+    let gs = GitStatus.new()
+    gs.branch = "main"
+    gs.entries.insert("dir/a.txt", "M ")
+    gs.entries.insert("dir/b.txt", "??")
+    gs.entries.insert("dir/sub/c.txt", "D ")
+    assert gs.token("dir", true) == "D "
+    assert gs.token("dir/a.txt", false) == "M "
+    assert gs.token("dir/b.txt", false) == "??"
+    assert gs.token("dir/sub", true) == "D "
+    assert gs.token("missing", false) == ""
+    gs.entries.insert("clean", "A ")
+    assert gs.token("clean", false) == "A "
+}
+
+test "push_indent uses tabs only when they shorten padding" {
+    let a = ""
+    bls.push_indent(mut a, 6, 11, 8)
+    assert a == "\t   "
+    let b = ""
+    bls.push_indent(mut b, 7, 11, 8)
+    assert b == "    "
+    let c = ""
+    bls.push_indent(mut c, 15, 25, 8)
+    assert c == "\t\t "
+    let d = ""
+    bls.push_indent(mut d, 0, 4, 0)
+    assert d == "    "
+}
+
+priv fn ten_entries() -> Vec<Entry> {
+    let es: Vec<Entry> = []
+    es.push(bls.mk_entry("Zeta.md", 0o100644))
+    es.push(bls.mk_entry("a1.txt", 0o100644))
+    es.push(bls.mk_entry("a10.txt", 0o100644))
+    es.push(bls.mk_entry("a2.txt", 0o100644))
+    es.push(bls.mk_entry("apple.txt", 0o100644))
+    es.push(bls.mk_entry("banana.log", 0o100644))
+    es.push(bls.mk_entry("broken", 0o120777))
+    es.push(bls.mk_entry("dir1", 0o040755))
+    es.push(bls.mk_entry("empty", 0o040755))
+    es.push(bls.mk_entry("exec.sh", 0o100755))
+    es
+}
+
+test "render_columns emits tabs like GNU ls -C" {
+    let c = bls.test_ctx()
+    let out = bls.render_columns(bls.ten_entries(), c, 40, false)
+    assert out == "Zeta.md  a2.txt      broken  exec.sh\na1.txt\t apple.txt   dir1\na10.txt  banana.log  empty\n"
+}
+
+test "render_columns row-major matches GNU ls -x" {
+    let c = bls.test_ctx()
+    let out = bls.render_columns(bls.ten_entries(), c, 40, true)
+    assert out == "Zeta.md    a1.txt      a10.txt\ta2.txt\napple.txt  banana.log  broken\tdir1\nempty\t   exec.sh\n"
+}
+
+test "render_comma wraps like GNU ls -m" {
+    let c = bls.test_ctx()
+    let out = bls.render_comma(bls.ten_entries(), c, 40)
+    assert out == "Zeta.md, a1.txt, a10.txt, a2.txt,\napple.txt, banana.log, broken, dir1,\nempty, exec.sh\n"
+}
+
+test "render_columns -w0 puts every entry on one row" {
+    let c = bls.test_ctx()
+    let out = bls.render_columns(bls.ten_entries(), c, 0, false)
+    assert out == "Zeta.md  a1.txt  a10.txt  a2.txt  apple.txt  banana.log  broken  dir1  empty  exec.sh\n"
+}
+
+test "render_single with tabsize zero uses spaces" {
+    let out = ""
+    bls.push_indent(mut out, 0, 3, 0)
+    assert out == "   "
+    let out2 = ""
+    bls.push_indent(mut out2, 3, 10, 8)
+    assert out2 == "\t  "
+}
+
+test "render_single emits one line per entry" {
+    let c = bls.test_ctx()
+    let es: Vec<Entry> = []
+    es.push(bls.mk_entry("a", 0o100644))
+    es.push(bls.mk_entry("b", 0o100644))
+    assert bls.render_single(es, c) == "a\nb\n"
+}
+
+test "plain cell adds inode and block prefixes" {
+    let o = bls.parse_args(["-i", "-s"])
+    let c = Ctx {
+        o: o,
+        theme: Theme.new(),
+        tty: false,
+        width: 80,
+        now_sec: 1000,
+        users: UserDb.new(),
+        cwd: "/tmp",
+    }
+    let e = bls.mk_entry("f", 0o100644)
+    e.info.inode = 123
+    e.info.blocks = 8
+    let pw = PrefixWidths.from_entries([e.clone()], c.o)
+    assert bls.prefix_text(e, pw, c.o) == "123 4 "
+}
+
+test "hyperlink_uri builds an absolute percent-encoded file URI" {
+    assert bls.hyperlink_uri("./a file.txt", "/tmp/x") == "file:///tmp/x/a%20file.txt"
+    assert bls.hyperlink_uri("/tmp/x/y", "/anywhere") == "file:///tmp/x/y"
+    assert bls.hyperlink_uri("plain", "") == "file://plain"
+}
+
+test "push_json_str escapes quotes, backslashes and controls" {
+    let a = ""
+    bls.push_json_str(mut a, "a\"b\\c\nd\te")
+    assert a == "\"a\\\"b\\\\c\\nd\\te\""
+    let b = ""
+    bls.push_json_str(mut b, "café")
+    assert b == "\"café\""
+    let d = ""
+    bls.push_json_str(mut d, "\u{01}")
+    assert d == "\"\\u0001\""
+}
+
+test "summary_line pluralizes and totals" {
+    let c = bls.test_ctx()
+    let s = Summary.new()
+    s.files = 1
+    s.dirs = 2
+    s.links = 1
+    s.total_size = 42
+    assert bls.summary_line(s, c) == "Summary: 1 file, 2 directories, 1 symlink, 0 others, 42 bytes\n"
+}
+
+test "icon_for picks type and extension glyphs" {
+    assert bls.icon_for(bls.mk_entry("dir", 0o040755)) == "\u{f07b}"
+    assert bls.icon_for(bls.mk_entry("x.rs", 0o100644)) == "\u{e7a8}"
+    assert bls.icon_for(bls.mk_entry("x.py", 0o100644)) == "\u{e606}"
+    assert bls.icon_for(bls.mk_entry("Makefile", 0o100644)) == "\u{e779}"
+}
+
+test "theme color code picks type, executable, orphan and suffix" {
+    let t = Theme.from_ls_colors("di=01;31:ln=01;36:ex=01;32:or=40;31;01:*.txt=04;33")
+    let dir = bls.mk_entry("d", 0o040755)
+    assert t.color_code(dir) == "01;31"
+    let exe = bls.mk_entry("x.sh", 0o100755)
+    assert t.color_code(exe) == "01;32"
+    let txt = bls.mk_entry("a.txt", 0o100644)
+    assert t.color_code(txt) == "04;33"
+    let upper = bls.mk_entry("A.TXT", 0o100644)
+    assert t.color_code(upper) == "04;33"
+    let plain = bls.mk_entry("a.bin", 0o100644)
+    assert t.color_code(plain) == ""
+    let broken = bls.mk_entry("l", 0o120777)
+    broken.link_broken = true
+    assert t.color_code(broken) == "40;31;01"
+    assert bls.paint("01;34", "x", true) == "\x1b[01;34mx\x1b[0m"
+    assert bls.paint("01;34", "x", false) == "x"
+}

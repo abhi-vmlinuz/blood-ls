@@ -1,0 +1,801 @@
+namespace bls
+
+/// Everything rendering needs, resolved once: options, theme, terminal facts,
+/// the current time and the user/group tables.
+pub struct Ctx {
+    o: Options
+    theme: Theme
+    tty: bool
+    width: u64
+    now_sec: i64
+    users: UserDb
+    cwd: str
+}
+
+pub fn decimal(n: u64) -> str {
+    let s = ""
+    s.push_u64(n)
+    s
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = ""
+    for _ in 0..(width - s.len()) {
+        out.push(" ")
+    }
+    out.push(s)
+    out
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    if s.len() >= width {
+        return s.clone()
+    }
+    let out = s.clone()
+    for _ in 0..(width - s.len()) {
+        out.push(" ")
+    }
+    out
+}
+
+/// 1K block count from 512-byte `st_blocks`.
+pub fn blocks_1k(blocks: u64) -> u64 {
+    (blocks + 1) / 2
+}
+
+/// The -s column text: 1K blocks, or humanized byte counts with -h/--si.
+pub fn blocks_text(blocks: u64, o: Options) -> str {
+    if o.human || o.si {
+        return human_size(blocks * 512, o.si, true)
+    }
+    decimal(blocks_1k(blocks))
+}
+
+pub fn mode_type_char(info: StatInfo) -> u8 {
+    match info.kind {
+        .File => '-',
+        .Dir => 'd',
+        .Symlink => 'l',
+        .Fifo => 'p',
+        .Socket => 's',
+        .CharDev => 'c',
+        .BlockDev => 'b',
+        .Other => '?',
+    }
+}
+
+
+/// Full octal permission bits as four digits, e.g. `0644` or `4755`.
+pub fn mode_octal(info: StatInfo) -> str {
+    let m = info.mode & 0o7777
+    let out = ""
+    std.text.push_scalar(mut out, ('0' + ((m >> 9) & 7).to_u8()).to_u32())
+    std.text.push_scalar(mut out, ('0' + ((m >> 6) & 7).to_u8()).to_u32())
+    std.text.push_scalar(mut out, ('0' + ((m >> 3) & 7).to_u8()).to_u32())
+    std.text.push_scalar(mut out, ('0' + (m & 7).to_u8()).to_u32())
+    out
+}
+
+/// The 10-character `-rwxr-xr-x` style mode column.
+pub fn mode_string(info: StatInfo) -> str {
+    let m = info.mode
+    let out = ""
+    bls.push_ascii(mut out, bls.mode_type_char(info))
+    let ur = (m & 0o400) != 0
+    let uw = (m & 0o200) != 0
+    let ux = (m & 0o100) != 0
+    let su = (m & 0o4000) != 0
+    let gr = (m & 0o040) != 0
+    let gw = (m & 0o020) != 0
+    let gx = (m & 0o010) != 0
+    let sg = (m & 0o2000) != 0
+    let or_ = (m & 0o004) != 0
+    let ow = (m & 0o002) != 0
+    let ox = (m & 0o001) != 0
+    let st = (m & 0o1000) != 0
+    bls.push_ascii(mut out, if ur { 'r' } else { '-' })
+    bls.push_ascii(mut out, if uw { 'w' } else { '-' })
+    bls.push_ascii(mut out, if su { if ux { 's' } else { 'S' } } else if ux { 'x' } else { '-' })
+    bls.push_ascii(mut out, if gr { 'r' } else { '-' })
+    bls.push_ascii(mut out, if gw { 'w' } else { '-' })
+    bls.push_ascii(mut out, if sg { if gx { 's' } else { 'S' } } else if gx { 'x' } else { '-' })
+    bls.push_ascii(mut out, if or_ { 'r' } else { '-' })
+    bls.push_ascii(mut out, if ow { 'w' } else { '-' })
+    bls.push_ascii(mut out, if st { if ox { 't' } else { 'T' } } else if ox { 'x' } else { '-' })
+    out
+}
+
+/// Appends `text` wrapped in an ANSI SGR sequence only when color is enabled.
+pub fn push_paint(mut out: str, code: str, text: str, enabled: bool) {
+    if !enabled || code.len() == 0 {
+        out.push(text)
+        return
+    }
+    out.push("\x1b[")
+    out.push(code)
+    out.push("m")
+    out.push(text)
+    out.push("\x1b[0m")
+}
+
+priv fn push_colored_byte(mut out: str, ch: u8, code: str) {
+    if code.len() == 0 {
+        std.text.push_scalar(mut out, ch.to_u32())
+        return
+    }
+    out.push("\x1b[")
+    out.push(code)
+    out.push("m")
+    std.text.push_scalar(mut out, ch.to_u32())
+    out.push("\x1b[0m")
+}
+
+priv fn mode_type_color(info: StatInfo) -> str {
+    match info.kind {
+        .Dir => "1;34",
+        .Symlink => "1;36",
+        .Fifo => "1;33",
+        .Socket => "1;35",
+        .CharDev => "1;33",
+        .BlockDev => "1;33",
+        .File => if (info.mode & 0o111) != 0 { "1;32" } else { "" },
+        .Other => "",
+    }
+}
+
+priv fn push_perm_triplet(
+    mut out: str,
+    m: u16,
+    rbit: u16,
+    wbit: u16,
+    xbit: u16,
+    sbit: u16,
+    sc: u8,
+    sc_upper: u8,
+) {
+    let hr = (m & rbit) != 0
+    let hw = (m & wbit) != 0
+    let hx = (m & xbit) != 0
+    let hs = sbit != 0 && (m & sbit) != 0
+    bls.push_colored_byte(mut out, if hr { 'r' } else { '-' }, if hr { "1;33" } else { "2" })
+    bls.push_colored_byte(mut out, if hw { 'w' } else { '-' }, if hw { "1;31" } else { "2" })
+    let xch = if hs {
+        if hx { sc } else { sc_upper }
+    } else if hx {
+        'x'
+    } else {
+        '-'
+    }
+    let xcode = if hs {
+        "1;35"
+    } else if hx {
+        "1;32"
+    } else {
+        "2"
+    }
+    bls.push_colored_byte(mut out, xch, xcode)
+}
+
+/// The 10-character mode column with per-bit colors (read yellow, write red,
+/// execute green, special magenta, absent dim, type char by file kind).
+pub fn mode_string_styled(info: StatInfo, enabled: bool) -> str {
+    if !enabled {
+        return bls.mode_string(info)
+    }
+    let m = info.mode
+    let out = ""
+    bls.push_colored_byte(mut out, bls.mode_type_char(info), bls.mode_type_color(info))
+    bls.push_perm_triplet(mut out, m, 0o400, 0o200, 0o100, 0o4000, 's', 'S')
+    bls.push_perm_triplet(mut out, m, 0o040, 0o020, 0o010, 0o2000, 's', 'S')
+    bls.push_perm_triplet(mut out, m, 0o004, 0o002, 0o001, 0o1000, 't', 'T')
+    out
+}
+
+/// Formats a size the way GNU `ls -h` / `ls --si` does: ceiling rounding,
+/// one decimal below 10, whole numbers from 10 up.
+priv fn human_size(n: u64, si: bool, human: bool) -> str {
+    if !human {
+        return bls.decimal(n)
+    }
+    let base: u64 = if si { 1000 } else { 1024 }
+    if n < base {
+        return bls.decimal(n)
+    }
+    let units: [u64; 7] = if si {
+        [1, 1000, 1_000_000, 1_000_000_000, 1_000_000_000_000, 1_000_000_000_000_000, 1_000_000_000_000_000_000]
+    } else {
+        [1, 1024, 1_048_576, 1_073_741_824, 1_099_511_627_776, 1_125_899_906_842_624, 1_152_921_504_606_846_976]
+    }
+    let suffixes: [str; 7] = if si {
+        ["", "k", "M", "G", "T", "P", "E"]
+    } else {
+        ["", "K", "M", "G", "T", "P", "E"]
+    }
+    let idx: u64 = 1
+    while idx + 1 < 7 && n >= units[idx + 1] {
+        idx += 1
+    }
+    let unit = units[idx]
+    let q = n / unit
+    let r = n % unit
+    // Round up to one decimal place: ceil(n * 10 / unit)
+    let tenths = q * 10 + ((r * 10 + unit - 1) / unit)
+    let (final_idx, final_tenths): (u64, u64) = if tenths >= base * 10 {
+        (idx + 1, 10)
+    } else {
+        (idx, tenths)
+    }
+    let s = ""
+    if final_tenths < 100 {
+        s.push_u64(final_tenths / 10)
+        s.push(".")
+        s.push_u64(final_tenths % 10)
+    } else {
+        s.push_u64((final_tenths + 9) / 10)
+    }
+    s.push(suffixes[final_idx])
+    s
+}
+
+/// Linux `dev_t` major/minor split.
+pub fn dev_major(rdev: u64) -> u64 {
+    ((rdev >> 8) & 0xfff) | ((rdev >> 32) & 0xfffff000)
+}
+
+pub fn dev_minor(rdev: u64) -> u64 {
+    (rdev & 0xff) | ((rdev >> 12) & 0xffffff00)
+}
+
+pub fn device_text(rdev: u64) -> str {
+    "${bls.dev_major(rdev)}, ${bls.dev_minor(rdev)}"
+}
+
+pub fn owner_text(e: Entry, c: Ctx) -> str {
+    let n = e.info.uid.to_u64()
+    if c.o.numeric_ids {
+        return bls.decimal(n)
+    }
+    let name = c.users.user(e.info.uid)
+    if name.len() > 0 {
+        name
+    } else {
+        bls.decimal(n)
+    }
+}
+
+pub fn group_text(e: Entry, c: Ctx) -> str {
+    let n = e.info.gid.to_u64()
+    if c.o.numeric_ids {
+        return bls.decimal(n)
+    }
+    let name = c.users.group(e.info.gid)
+    if name.len() > 0 {
+        name
+    } else {
+        bls.decimal(n)
+    }
+}
+
+/// The raw size number shown for an entry (before human formatting).
+pub fn size_value(e: Entry, c: Ctx) -> u64 {
+    if e.info.kind == .CharDev || e.info.kind == .BlockDev {
+        return 0
+    }
+    if e.info.kind == .Dir && c.o.du {
+        return e.du_size
+    }
+    e.info.size
+}
+
+pub fn size_text(e: Entry, c: Ctx) -> str {
+    if e.info.kind == .CharDev || e.info.kind == .BlockDev {
+        return bls.device_text(e.info.rdev)
+    }
+    bls.human_size(bls.size_value(e, c), c.o.si, c.o.human)
+}
+
+/// Local time offset for the entry's timestamp, in seconds east of UTC.
+priv fn local_offset_secs(dt: std.time.DateTime, sec: i64) -> i64 {
+    let days = std.time.days_from_civil(dt.date)
+    let local = days * 86400 + dt.time.hour.to_i64() * 3600 + dt.time.minute.to_i64() * 60 + dt.time.second.to_i64()
+    local - sec
+}
+
+priv fn push_offset(mut out: str, offset: i64) {
+    if offset < 0 {
+        out.push("-")
+    } else {
+        out.push("+")
+    }
+    let a = if offset < 0 { -offset } else { offset }
+    let hh = a / 3600
+    let mm = (a % 3600) / 60
+    std.text.push_scalar(mut out, ('0' + ((hh / 10) % 10).to_u8()).to_u32())
+    std.text.push_scalar(mut out, ('0' + (hh % 10).to_u8()).to_u32())
+    std.text.push_scalar(mut out, ('0' + ((mm / 10) % 10).to_u8()).to_u32())
+    std.text.push_scalar(mut out, ('0' + (mm % 10).to_u8()).to_u32())
+}
+
+/// Applies a custom `+FORMAT` template; `%z` is expanded to +HHMM and every
+/// other directive goes through `std.time.push_civil`.
+priv fn push_custom_time(mut out: str, dt: std.time.DateTime, offset: i64, fmt: str) {
+    let chunk = ""
+    let pending = false
+    for c in fmt.chars() {
+        if pending {
+            if c == 'z' {
+                if chunk.len() > 0 {
+                    std.time.push_civil(mut out, dt, chunk)
+                    chunk = ""
+                }
+                bls.push_offset(mut out, offset)
+            } else {
+                std.text.push_scalar(mut chunk, '%')
+                std.text.push_scalar(mut chunk, c)
+            }
+            pending = false
+        } else if c == '%' {
+            pending = true
+        } else {
+            std.text.push_scalar(mut chunk, c)
+        }
+    }
+    if pending {
+        std.text.push_scalar(mut chunk, '%')
+    }
+    if chunk.len() > 0 {
+        std.time.push_civil(mut out, dt, chunk)
+    }
+}
+
+/// Formats a timestamp for the date column. Pure apart from the supplied `dt`.
+pub fn format_time_civil(
+    dt: std.time.DateTime,
+    sec: i64,
+    nsec: i64,
+    style: TimeStyle,
+    custom_fmt: str,
+    now_sec: i64,
+) -> str {
+    if style == .Locale {
+        let diff = now_sec - sec
+        let recent = diff >= 0 && diff < 15778476
+        let out = ""
+        if recent {
+            std.time.push_civil(mut out, dt, "%b %e %H:%M")
+        } else {
+            std.time.push_civil(mut out, dt, "%b %e  %Y")
+        }
+        return out
+    }
+    if style == .LongIso {
+        return std.time.format_civil(dt, "%Y-%m-%d %H:%M")
+    }
+    if style == .Iso {
+        let diff = now_sec - sec
+        let recent = diff >= 0 && diff < 15778476
+        if recent {
+            return std.time.format_civil(dt, "%m-%d %H:%M")
+        }
+        return std.time.format_civil(dt, "%Y-%m-%d ")
+    }
+    let offset = bls.local_offset_secs(dt, sec)
+    if style == .FullIso {
+        let out = std.time.format_civil(dt, "%Y-%m-%d %H:%M:%S")
+        out.push(".")
+        let ns = if nsec < 0 { 0 } else { nsec.to_u64() }
+        let digits: u64 = 9
+        let v = ns % 1000000000
+        for k in 0..digits {
+            let d = (v / pow10(k)) % 10
+            std.text.push_scalar(mut out, ('0' + d.to_u8()).to_u32())
+        }
+        out.push(" ")
+        bls.push_offset(mut out, offset)
+        return out
+    }
+    let out = ""
+    bls.push_custom_time(mut out, dt, offset, custom_fmt)
+    out
+}
+
+priv fn pow10(k: u64) -> u64 {
+    match k {
+        0 => 100000000,
+        1 => 10000000,
+        2 => 1000000,
+        3 => 100000,
+        4 => 10000,
+        5 => 1000,
+        6 => 100,
+        7 => 10,
+        _ => 1,
+    }
+}
+
+pub fn format_time(sec: i64, nsec: i64, c: Ctx) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ns = sec * 1000000000 + nsec
+    let dt = std.time.local(std.time.Timestamp { ns: ns })?
+    bls.format_time_civil(dt, sec, nsec, c.o.time_style, c.o.time_format, c.now_sec)
+}
+
+/// The plain (uncolored) visible name cell: icon, quoted name, classifier.
+pub fn visible_name(e: Entry, c: Ctx) -> str {
+    let out = ""
+    if c.theme.icons {
+        let icon = bls.icon_for(e)
+        out.push(icon)
+        out.push(" ")
+    }
+    out.push(bls.quote_name(e.name, c.o.quoting, c.tty))
+    bls.push_classify(mut out, e, c.o)
+    out
+}
+
+/// Whether the effective quoting style is plain literal output.
+pub fn literal_quoting(c: Ctx) -> bool {
+    c.o.quoting == .Literal || (c.o.quoting == .Auto && !c.tty)
+}
+
+/// True when a name needs no color, icon, classifier, hyperlink or git badge.
+pub fn plain_literal(c: Ctx) -> bool {
+    !c.theme.color && !c.theme.icons && !c.o.classify && !c.o.slash &&
+        c.o.git == .Never && !c.o.hyperlink.enabled(c.tty) && bls.literal_quoting(c)
+}
+
+/// The ANSI-styled name cell (with icon, color, hyperlink and classifier).
+pub fn styled_name(e: Entry, c: Ctx) -> str {
+    let content = ""
+    content.push(bls.quote_name(e.name, c.o.quoting, c.tty))
+    bls.push_classify(mut content, e, c.o)
+    let code = if c.theme.color {
+        c.theme.color_code(e)
+    } else {
+        ""
+    }
+    let painted = if c.theme.color && code.len() > 0 {
+        bls.paint(code, content, true)
+    } else {
+        content
+    }
+    let out = ""
+    if c.theme.icons {
+        out.push(bls.icon_for(e))
+        out.push(" ")
+    }
+    if c.o.hyperlink.enabled(c.tty) {
+        let uri = bls.hyperlink_uri(e.path, c.cwd)
+        if uri.len() > 0 {
+            out.push("\x1b]8;;$uri\x1b\\$painted\x1b]8;;\x1b\\")
+            return out
+        }
+    }
+    out.push(painted)
+    out
+}
+
+/// Percent-encodes a path into a file:// URI for OSC 8 hyperlinks.
+pub fn hyperlink_uri(path: str, cwd: str) -> str {
+    let rel = if path.starts_with("./") { path[2..].clone() } else { path.clone() }
+    let full = ""
+    if rel.len() > 0 && rel.byte(0) == '/' {
+        full.push(rel)
+    } else if cwd.len() > 0 {
+        full.push(cwd)
+        if cwd.byte(cwd.len() - 1) != '/' {
+            full.push("/")
+        }
+        full.push(rel)
+    } else {
+        full.push(rel)
+    }
+    let out = "file://"
+    for c in full.chars() {
+        if c < 0x80 {
+            let b = c.to_u8()
+            let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+                b == '/' || b == '-' || b == '.' || b == '_' || b == '~'
+            if safe {
+                std.text.push_scalar(mut out, c)
+            } else {
+                out.push("%")
+                std.text.push_scalar(mut out, bls.hex_digit((b >> 4) & 0xf).to_u32())
+                std.text.push_scalar(mut out, bls.hex_digit(b & 0xf).to_u32())
+            }
+        } else {
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    out
+}
+
+/// The git status token for an entry, two characters wide for long format.
+pub fn git_token(e: Entry) -> str {
+    if e.git.len() == 0 {
+        return "  "
+    }
+    if e.git.len() == 1 {
+        return "${e.git} "
+    }
+    e.git.clone()
+}
+
+pub fn git_color(e: Entry) -> str {
+    if e.git.len() == 0 {
+        return ""
+    }
+    let c = e.git.byte(0)
+    if c == '?' {
+        return "36"
+    }
+    if c == '!' {
+        return "90"
+    }
+    if c == 'A' {
+        return "32"
+    }
+    if c == 'D' {
+        return "31"
+    }
+    if c == 'R' {
+        return "35"
+    }
+    if c == 'U' {
+        return "31"
+    }
+    "33"
+}
+
+pub fn styled_git(e: Entry, c: Ctx) -> str {
+    if e.git.len() == 0 {
+        return ""
+    }
+    bls.paint(bls.git_color(e), bls.git_token(e).trim_end(), c.theme.color)
+}
+
+/// `name -> target` for a symlink shown without dereferencing.
+pub fn styled_link_target(e: Entry, c: Ctx) -> str {
+    if e.info.kind != .Symlink || e.link_target.len() == 0 {
+        return ""
+    }
+    let code = if e.link_broken {
+        c.theme.or.clone()
+    } else if e.link_is_dir {
+        c.theme.di.clone()
+    } else {
+        c.theme.ln.clone()
+    }
+    let target = bls.paint(code, e.link_target, c.theme.color)
+    " -> $target"
+}
+
+/// Widths of the fixed long-format columns for one rendered group.
+pub struct LongWidths {
+    inode_w: u64
+    blocks_w: u64
+    nlink_w: u64
+    owner_w: u64
+    group_w: u64
+    size_w: u64
+    major_w: u64
+    minor_w: u64
+    total_blocks: u64
+    hash_w: u64
+}
+
+pub fn LongWidths.new() -> LongWidths {
+    LongWidths {
+        inode_w: 0,
+        blocks_w: 0,
+        nlink_w: 0,
+        owner_w: 0,
+        group_w: 0,
+        size_w: 0,
+        major_w: 0,
+        minor_w: 0,
+        total_blocks: 0,
+        hash_w: 0,
+    }
+}
+
+pub fn LongWidths.add(mut w: LongWidths, e: Entry, c: Ctx) {
+    w.total_blocks += e.info.blocks
+    if c.o.inode {
+        let n = bls.decimal(e.info.inode).len()
+        if n > w.inode_w {
+            w.inode_w = n
+        }
+    }
+    if c.o.blocks {
+        let n = bls.blocks_text(e.info.blocks, c.o).len()
+        if n > w.blocks_w {
+            w.blocks_w = n
+        }
+    }
+    let nn = bls.decimal(e.info.nlink).len()
+    if nn > w.nlink_w {
+        w.nlink_w = nn
+    }
+    if !c.o.no_owner {
+        let n = bls.owner_text(e, c).len()
+        if n > w.owner_w {
+            w.owner_w = n
+        }
+    }
+    if !c.o.no_group {
+        let n = bls.group_text(e, c).len()
+        if n > w.group_w {
+            w.group_w = n
+        }
+    }
+    if e.info.kind == .CharDev || e.info.kind == .BlockDev {
+        let ml = bls.decimal(bls.dev_major(e.info.rdev)).len()
+        let nl = bls.decimal(bls.dev_minor(e.info.rdev)).len()
+        if ml > w.major_w {
+            w.major_w = ml
+        }
+        if nl > w.minor_w {
+            w.minor_w = nl
+        }
+        let sw = w.major_w + 2 + w.minor_w
+        if sw > w.size_w {
+            w.size_w = sw
+        }
+    } else {
+        let sn = bls.size_text(e, c).len()
+        if sn > w.size_w {
+            w.size_w = sn
+        }
+    }
+    if c.o.hash {
+        let n = if e.hash.len() > 0 { e.hash.len() } else { 1 }
+        if n > w.hash_w {
+            w.hash_w = n
+        }
+    }
+}
+
+pub fn LongWidths.from_entries(entries: Vec<Entry>, c: Ctx) -> LongWidths {
+    let w = LongWidths.new()
+    for e in entries {
+        w.add(e, c)
+    }
+    w
+}
+
+/// One long-format row without the trailing newline.
+pub fn render_long_row(e: Entry, w: LongWidths, c: Ctx) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    bls.render_long_row_prefixed(e, w, c, "")?
+}
+
+/// One long-format row with a tree connector inserted before the name.
+pub fn render_long_row_prefixed(e: Entry, w: LongWidths, c: Ctx, prefix: str) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let out = ""
+    if c.o.inode {
+        let ino = bls.pad_left(bls.decimal(e.info.inode), w.inode_w)
+        bls.push_paint(mut out, "35", ino, c.theme.color)
+        out.push(" ")
+    }
+    if c.o.blocks {
+        let blko = bls.pad_left(bls.blocks_text(e.info.blocks, c.o), w.blocks_w)
+        bls.push_paint(mut out, "36", blko, c.theme.color)
+        out.push(" ")
+    }
+    out.push(bls.mode_string_styled(e.info, c.theme.color))
+    out.push(" ")
+    let nlink_text = bls.pad_left(bls.decimal(e.info.nlink), w.nlink_w)
+    bls.push_paint(mut out, "35", nlink_text, c.theme.color)
+    out.push(" ")
+    if !c.o.no_owner {
+        let own = bls.owner_text(e, c)
+        let own_pad = if c.o.numeric_ids || c.users.user(e.info.uid).len() == 0 {
+            bls.pad_left(own, w.owner_w)
+        } else {
+            bls.pad_right(own, w.owner_w)
+        }
+        bls.push_paint(mut out, "33", own_pad, c.theme.color)
+        out.push(" ")
+    }
+    if !c.o.no_group {
+        let grp = bls.group_text(e, c)
+        let grp_pad = if c.o.numeric_ids || c.users.group(e.info.gid).len() == 0 {
+            bls.pad_left(grp, w.group_w)
+        } else {
+            bls.pad_right(grp, w.group_w)
+        }
+        bls.push_paint(mut out, "33", grp_pad, c.theme.color)
+        out.push(" ")
+    }
+    if e.info.kind == .CharDev || e.info.kind == .BlockDev {
+        let maj = bls.pad_left(bls.decimal(bls.dev_major(e.info.rdev)), w.major_w)
+        let min = bls.pad_left(bls.decimal(bls.dev_minor(e.info.rdev)), w.minor_w)
+        bls.push_paint(mut out, "1;32", "${maj}, ${min}", c.theme.color)
+    } else {
+        let sz = bls.pad_left(bls.size_text(e, c), w.size_w)
+        bls.push_paint(mut out, "1;32", sz, c.theme.color)
+    }
+    out.push(" ")
+    let tsec = bls.selected_time_sec(e, c)
+    let tnsec = bls.selected_time_nsec(e, c)
+    let date_text = bls.format_time(tsec, tnsec, c)?
+    bls.push_paint(mut out, "34", date_text, c.theme.color)
+    out.push(" ")
+    if c.o.git != .Never {
+        out.push(bls.pad_right(bls.styled_git(e, c), 2))
+        out.push(" ")
+    }
+    if c.o.hash {
+        let hp = bls.pad_right(e.hash, bls.max_u64(w.hash_w, 12))
+        bls.push_paint(mut out, "36", hp, c.theme.color)
+        out.push(" ")
+    }
+    out.push(prefix)
+    out.push(bls.styled_name(e, c))
+    out.push(bls.styled_link_target(e, c))
+    out
+}
+
+pub fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+pub fn selected_time_sec(e: Entry, c: Ctx) -> i64 {
+    match c.o.time_field {
+        .Mtime => e.info.mtime_sec,
+        .Atime => e.info.atime_sec,
+        .Ctime => e.info.ctime_sec,
+    }
+}
+
+pub fn selected_time_nsec(e: Entry, c: Ctx) -> i64 {
+    match c.o.time_field {
+        .Mtime => e.info.mtime_nsec,
+        .Atime => e.info.atime_nsec,
+        .Ctime => e.info.ctime_nsec,
+    }
+}
+
+pub fn total_line_blocks(total_blocks: u64, c: Ctx) -> str {
+    if c.o.human || c.o.si {
+        return "total ${bls.human_size(total_blocks * 512, c.o.si, true)}\n"
+    }
+    "total ${bls.blocks_1k(total_blocks)}\n"
+}
+
+pub fn total_line(w: LongWidths, c: Ctx) -> str {
+    bls.total_line_blocks(w.total_blocks, c)
+}
+
+priv fn plural(n: u64, one: str, many: str) -> str {
+    if n == 1 {
+        "$n $one"
+    } else {
+        "$n $many"
+    }
+}
+
+/// One-line totals footer for `--summary`.
+pub fn summary_line(s: Summary, c: Ctx) -> str {
+    let a = bls.plural(s.files, "file", "files")
+    let b = bls.plural(s.dirs, "directory", "directories")
+    let d = bls.plural(s.links, "symlink", "symlinks")
+    let e = bls.plural(s.others, "other", "others")
+    let sz = bls.human_size(s.total_size, c.o.si, c.o.human)
+    if c.o.human || c.o.si {
+        "Summary: $a, $b, $d, $e, $sz\n"
+    } else {
+        "Summary: $a, $b, $d, $e, $sz bytes\n"
+    }
+}
+
+/// Plain-text width of a formatted name cell (what columns lay out against).
+pub fn name_cell_width(e: Entry, c: Ctx) -> u64 {
+    bls.display_width(bls.visible_name(e, c))
+}

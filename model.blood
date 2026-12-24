@@ -1,0 +1,198 @@
+namespace bls
+
+/// POSIX `st_mode` file type mask and the type values we care about.
+pub const S_IFMT: u16 = 0o170000
+pub const S_IFIFO: u16 = 0o010000
+pub const S_IFCHR: u16 = 0o020000
+pub const S_IFDIR: u16 = 0o040000
+pub const S_IFBLK: u16 = 0o060000
+pub const S_IFREG: u16 = 0o100000
+pub const S_IFLNK: u16 = 0o120000
+pub const S_IFSOCK: u16 = 0o140000
+
+/// The kind of a filesystem entry, derived from the file type bits of `st_mode`.
+@derive(Copy, Eq)
+pub enum EntryKind {
+    File
+    Dir
+    Symlink
+    Fifo
+    Socket
+    CharDev
+    BlockDev
+    Other
+}
+
+/// The metadata BLS keeps for one entry.
+pub struct StatInfo {
+    kind: EntryKind
+    mode: u16
+    size: u64
+    blocks: u64
+    inode: u64
+    dev: u64
+    rdev: u64
+    nlink: u64
+    uid: u32
+    gid: u32
+    mtime_sec: i64
+    mtime_nsec: i64
+    atime_sec: i64
+    atime_nsec: i64
+    ctime_sec: i64
+    ctime_nsec: i64
+}
+
+/// Maps a directory-entry kind to an entry kind when no stat is available.
+pub fn kind_of_dir_entry(k: std.sys.FileKind) -> EntryKind {
+    match k {
+        .File => .File,
+        .Dir => .Dir,
+        .Symlink => .Symlink,
+        .Other => .Other,
+    }
+}
+
+/// A placeholder metadata record carrying only the kind from readdir.
+pub fn StatInfo.from_kind(kind: EntryKind) -> StatInfo {
+    StatInfo {
+        kind: kind,
+        mode: 0,
+        size: 0,
+        blocks: 0,
+        inode: 0,
+        dev: 0,
+        rdev: 0,
+        nlink: 0,
+        uid: 0,
+        gid: 0,
+        mtime_sec: 0,
+        mtime_nsec: 0,
+        atime_sec: 0,
+        atime_nsec: 0,
+        ctime_sec: 0,
+        ctime_nsec: 0,
+    }
+}
+
+/// One filesystem entry as the listing sees it.
+pub struct Entry {
+    name: str
+    path: str
+    info: StatInfo
+    link_target: str
+    link_broken: bool
+    link_is_dir: bool
+    git: str
+    hash: str
+    du_size: u64
+    children: Vec<Entry>
+}
+
+/// Totals shown by `--summary`.
+@derive(Copy)
+pub struct Summary {
+    files: u64
+    dirs: u64
+    links: u64
+    others: u64
+    total_size: u64
+}
+
+/// File type bits from a raw mode word.
+/// Appends one ASCII byte to a string.
+pub fn push_ascii(mut out: str, c: u8) {
+    std.text.push_scalar(mut out, c.to_u32())
+}
+
+pub fn kind_of_mode(mode: u16) -> EntryKind {
+    let t = mode & bls.S_IFMT
+    if t == bls.S_IFREG {
+        .File
+    } else if t == bls.S_IFDIR {
+        .Dir
+    } else if t == bls.S_IFLNK {
+        .Symlink
+    } else if t == bls.S_IFIFO {
+        .Fifo
+    } else if t == bls.S_IFSOCK {
+        .Socket
+    } else if t == bls.S_IFCHR {
+        .CharDev
+    } else if t == bls.S_IFBLK {
+        .BlockDev
+    } else {
+        .Other
+    }
+}
+
+/// The lowercase word used in JSON output.
+pub fn EntryKind.json_name(k: EntryKind) -> str {
+    match k {
+        .File => "file",
+        .Dir => "directory",
+        .Symlink => "symlink",
+        .Fifo => "fifo",
+        .Socket => "socket",
+        .CharDev => "char_device",
+        .BlockDev => "block_device",
+        .Other => "other",
+    }
+}
+
+/// The single-letter classifier appended by `-F`.
+pub fn EntryKind.classify_char(k: EntryKind) -> str {
+    match k {
+        .Dir => "/",
+        .Symlink => "@",
+        .Fifo => "|",
+        .Socket => "=",
+        .CharDev => "",
+        .BlockDev => "",
+        .File => "",
+        .Other => "",
+    }
+}
+
+pub fn Entry.new(
+    name: str,
+    path: str,
+    info: StatInfo,
+) -> Entry {
+    Entry {
+        name: name.clone(),
+        path: path.clone(),
+        info: info.clone(),
+        link_target: "",
+        link_broken: false,
+        link_is_dir: false,
+        git: "",
+        hash: "",
+        du_size: 0,
+        children: [],
+    }
+}
+
+pub fn Summary.new() -> Summary {
+    Summary { files: 0, dirs: 0, links: 0, others: 0, total_size: 0 }
+}
+
+pub fn Summary.add_entry(mut s: Summary, e: Entry) {
+    match e.info.kind {
+        .Dir => s.dirs += 1,
+        .Symlink => s.links += 1,
+        .File => {
+            s.files += 1
+            s.total_size += e.info.size
+        },
+        _ => s.others += 1,
+    }
+}
+
+/// Counts every node of a tree, without descending into a directory's own totals twice.
+pub fn Summary.add_tree(mut s: Summary, e: Entry) {
+    s.add_entry(e)
+    for c in e.children {
+        s.add_tree(c)
+    }
+}

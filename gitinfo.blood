@@ -1,0 +1,274 @@
+namespace bls
+
+/// Git state for one directory being listed: its branch and a map from path
+/// relative to that directory to a two-character status token (`M `, `??`, ...).
+pub struct GitStatus {
+    branch: str
+    entries: Map<str, str>
+}
+
+pub fn GitStatus.new() -> GitStatus {
+    GitStatus { branch: "", entries: Map.new() }
+}
+
+pub fn split_nul(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == 0 {
+            out.push(s[start..i].clone())
+            start = i + 1
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..].clone())
+    }
+    out
+}
+
+/// Index of the `n`-th space in a record, or `None`.
+priv fn space_pos(s: str, n: u64) -> Option<u64> {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == ' ' {
+            if seen == n {
+                return .Some(i)
+            }
+            seen += 1
+        }
+    }
+    .None
+}
+
+/// The path that follows `spaces` space-separated fields.
+priv fn path_after(s: str, spaces: u64) -> Option<str> {
+    let sp = space_pos(s, spaces)
+    if sp is .Some(pos) {
+        .Some(s[pos + 1..].clone())
+    } else {
+        .None
+    }
+}
+
+/// Maps a porcelain-v2 XY pair to the compact token BLS displays.
+pub fn status_from_xy(x: u8, y: u8) -> str {
+    if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+        return "U "
+    }
+    if x == 'A' {
+        return "A "
+    }
+    if x == 'D' {
+        return "D "
+    }
+    if x == 'R' {
+        return "R "
+    }
+    if x == 'C' {
+        return "R "
+    }
+    if y == 'D' {
+        return "D "
+    }
+    if y == 'M' || x == 'M' {
+        return "M "
+    }
+    if y == 'A' {
+        return "A "
+    }
+    if y == 'R' {
+        return "R "
+    }
+    "M "
+}
+
+/// Runs `git status --porcelain=v2` in `dir` and parses it. Not a repository,
+/// no git installed, or any failure yields an empty (unavailable) status.
+pub fn GitStatus.load(dir: str) -> GitStatus needs { std.sys.Process } {
+    let gs = GitStatus.new()
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    cmd.args.push("status")
+    cmd.args.push("--porcelain=v2")
+    cmd.args.push("-z")
+    cmd.args.push("--branch")
+    cmd.args.push("--untracked-files=all")
+    cmd.args.push("--ignored=matching")
+    let out = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => return gs,
+        std.sys.Nonzero { .. } => return gs,
+    }
+    // Paths in porcelain v2 are relative to the repository root. Find how far
+    // below the root this directory is, then strip that prefix from each path.
+    let pcmd = std.sys.command("git")
+    pcmd.cwd = dir.clone()
+    pcmd.args.push("rev-parse")
+    pcmd.args.push("--show-prefix")
+    let prefix = try {
+        std.sys.Process.run(pcmd)?.stdout.trim().clone()
+    } catch {
+        std.sys.IoError { .. } => return gs,
+        std.sys.Nonzero { .. } => return gs,
+    }
+    bls.parse_porcelain(out.stdout, prefix)
+}
+
+/// Parses `git status --porcelain=v2 -z` output, keeping only paths under
+/// `prefix` (the listed directory relative to the repository root).
+pub fn parse_porcelain(s: str, prefix: str) -> GitStatus {
+    let gs = GitStatus.new()
+    let records = bls.split_nul(s)
+    let skip_next = false
+    for rec in records {
+        if skip_next {
+            skip_next = false
+            continue
+        }
+        if rec.len() == 0 {
+            continue
+        }
+        if rec.starts_with("# branch.head ") {
+            gs.branch = rec[14..].clone()
+        } else if rec.starts_with("# ") {
+            // other header line
+        } else if rec.starts_with("1 ") {
+            if rec.len() >= 4 {
+                let tok = bls.status_from_xy(rec.byte(2), rec.byte(3))
+                if path_after(rec, 7) is .Some(path) {
+                    let rel = bls.strip_git_prefix(path, prefix)
+                    if rel is .Some(r) {
+                        gs.entries.insert(r, tok)
+                    }
+                }
+            }
+        } else if rec.starts_with("2 ") {
+            if rec.len() >= 4 {
+                let tok = bls.status_from_xy(rec.byte(2), rec.byte(3))
+                if path_after(rec, 8) is .Some(path) {
+                    let rel = bls.strip_git_prefix(path, prefix)
+                    if rel is .Some(r) {
+                        gs.entries.insert(r, tok)
+                    }
+                }
+            }
+            skip_next = true
+        } else if rec.starts_with("u ") {
+            if path_after(rec, 9) is .Some(path) {
+                let rel = bls.strip_git_prefix(path, prefix)
+                if rel is .Some(r) {
+                    gs.entries.insert(r, "U ")
+                }
+            }
+        } else if rec.starts_with("? ") {
+            let path = rec[2..].clone()
+            let rel = bls.strip_git_prefix(path, prefix)
+            if rel is .Some(r) {
+                gs.entries.insert(r, "??")
+            }
+        } else if rec.starts_with("! ") {
+            let path = rec[2..].clone()
+            let rel = bls.strip_git_prefix(path, prefix)
+            if rel is .Some(r) {
+                gs.entries.insert(r, "!!")
+            }
+        }
+    }
+    gs
+}
+
+/// Adjusts a repo-root-relative git path to be relative to the listed
+/// directory. `prefix` is the listed directory's path below the repo root
+/// (empty at the root). Returns `None` for paths outside the listed directory.
+pub fn strip_git_prefix(path: str, prefix: str) -> Option<str> {
+    let p = path.clone()
+    if p.len() > 0 && p.byte(p.len() - 1) == '/' {
+        p = p[0..p.len() - 1].clone()
+    }
+    if prefix.len() == 0 {
+        return .Some(p)
+    }
+    if p.starts_with(prefix) {
+        return .Some(p[prefix.len()..].clone())
+    }
+    if p == prefix[0..prefix.len() - 1] {
+        return .Some("")
+    }
+    .None
+}
+
+/// Status token for `rel` (relative to the listed directory). For a
+/// directory, aggregates the status of everything beneath it when the
+/// directory itself has no exact entry.
+pub fn GitStatus.token(gs: GitStatus, rel: str, is_dir: bool) -> str {
+    if rel.len() == 0 {
+        return ""
+    }
+    if gs.entries.lookup(rel) is .Some(t) {
+        return t.clone()
+    }
+    if !is_dir {
+        return ""
+    }
+    let prefix = "$rel/"
+    let found = ""
+    let priority: u64 = 0
+    for key in gs.entries.keys_view() {
+        if key.starts_with(prefix) {
+            let tok = gs.entries.lookup(key) ?? ""
+            let p = bls.git_token_priority(tok)
+            if p > priority {
+                priority = p
+                found = tok
+            }
+        }
+    }
+    found
+}
+
+priv fn git_token_priority(tok: str) -> u64 {
+    if tok.len() == 0 {
+        return 0
+    }
+    let c = tok.byte(0)
+    if c == 'U' {
+        return 6
+    }
+    if c == 'D' {
+        return 5
+    }
+    if c == 'M' {
+        return 4
+    }
+    if c == 'A' || c == 'R' {
+        return 3
+    }
+    if c == '?' {
+        return 2
+    }
+    if c == '!' {
+        return 1
+    }
+    0
+}
+
+/// Sets each entry's `git` field from a preloaded status map. `rel_prefix` is
+/// the entry's directory relative to the directory the status was loaded for.
+pub fn apply_git(mut entries: Vec<Entry>, gs: GitStatus, rel_prefix: str) {
+    if gs.branch.len() == 0 && gs.entries.len() == 0 {
+        return
+    }
+    for e in mut entries {
+        if e.name == "." || e.name == ".." {
+            continue
+        }
+        let rel = if rel_prefix.len() == 0 {
+            e.name.clone()
+        } else {
+            "$rel_prefix/${e.name}"
+        }
+        let is_dir = e.info.kind == .Dir
+        e.git = gs.token(rel, is_dir)
+    }
+}
