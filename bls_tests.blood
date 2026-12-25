@@ -31,6 +31,7 @@ priv fn test_ctx() -> Ctx {
         theme: Theme.new(),
         tty: false,
         width: 80,
+        show_header: false,
         now_sec: 1000,
         users: UserDb.new(),
         cwd: "/tmp",
@@ -47,6 +48,7 @@ test "parse_args defaults" {
     assert o.format == Format.Auto
     assert o.sort == SortKey.Name
     assert o.time_field == TimeField.Mtime
+    assert o.header == When.Auto
     assert o.color == When.Auto
     assert o.icons == When.Never
     assert !When.Never.enabled(true)
@@ -259,26 +261,29 @@ test "display_width counts UTF-8 cells" {
     assert bls.display_width("日本語") == 6
 }
 
-test "status_from_xy maps porcelain-v2 states" {
-    assert bls.status_from_xy('.', 'M') == "M "
-    assert bls.status_from_xy('M', '.') == "M "
-    assert bls.status_from_xy('M', 'M') == "M "
-    assert bls.status_from_xy('A', '.') == "A "
-    assert bls.status_from_xy('.', 'D') == "D "
-    assert bls.status_from_xy('R', '.') == "R "
-    assert bls.status_from_xy('U', 'U') == "U "
+test "status_from_xy maps porcelain-v2 states to eza-style letters" {
+    assert bls.status_from_xy('.', 'M') == "-M"
+    assert bls.status_from_xy('M', '.') == "M-"
+    assert bls.status_from_xy('M', 'M') == "MM"
+    assert bls.status_from_xy('A', '.') == "N-"
+    assert bls.status_from_xy('.', 'D') == "-D"
+    assert bls.status_from_xy('R', '.') == "R-"
+    assert bls.status_from_xy('U', 'U') == "-U"
+    assert bls.status_from_xy('.', '.') == "--"
 }
 
 test "parse_porcelain handles ordinary, rename, conflict, untracked and ignored" {
     let rec = "# branch.head main\x001 .M N... 100644 100644 100644 aaa bbb dir/mod.txt\x002 R. N... 100644 100644 100644 aaa bbb R100 dir/new name.txt\x00dir/old name.txt\x00u UU N... 100644 100644 100644 100644 aaa bbb ccc dir/conflict.txt\x00? dir/untracked.txt\x00! dir/ignored/\x00"
     let gs = bls.parse_porcelain(rec, "dir/")
+    assert gs.available
     assert gs.branch == "main"
-    assert gs.token("mod.txt", false) == "M "
-    assert gs.token("new name.txt", false) == "R "
-    assert gs.token("conflict.txt", false) == "U "
-    assert gs.token("untracked.txt", false) == "??"
-    assert gs.token("ignored", true) == "!!"
-    assert gs.token("mod.txt", false) == gs.token("mod.txt", false)
+    assert gs.token("mod.txt", false) == "-M"
+    assert gs.token("new name.txt", false) == "R-"
+    assert gs.token("conflict.txt", false) == "-U"
+    assert gs.token("untracked.txt", false) == "-N"
+    assert gs.token("ignored", true) == "-I"
+    assert gs.token("clean.txt", false) == "--"
+    assert gs.token(".git", true) == "-I"
 }
 
 test "strip_git_prefix makes paths relative to the listed directory" {
@@ -294,17 +299,35 @@ test "strip_git_prefix makes paths relative to the listed directory" {
 
 test "GitStatus.token aggregates directory statuses by priority" {
     let gs = GitStatus.new()
+    gs.available = true
     gs.branch = "main"
-    gs.entries.insert("dir/a.txt", "M ")
-    gs.entries.insert("dir/b.txt", "??")
-    gs.entries.insert("dir/sub/c.txt", "D ")
-    assert gs.token("dir", true) == "D "
-    assert gs.token("dir/a.txt", false) == "M "
-    assert gs.token("dir/b.txt", false) == "??"
-    assert gs.token("dir/sub", true) == "D "
-    assert gs.token("missing", false) == ""
-    gs.entries.insert("clean", "A ")
-    assert gs.token("clean", false) == "A "
+    gs.entries.insert("dir/a.txt", "-M")
+    gs.entries.insert("dir/b.txt", "-N")
+    gs.entries.insert("dir/sub/c.txt", "-D")
+    assert gs.token("dir", true) == "-D"
+    assert gs.token("dir/a.txt", false) == "-M"
+    assert gs.token("dir/b.txt", false) == "-N"
+    assert gs.token("dir/sub", true) == "-D"
+    assert gs.token("missing", false) == "--"
+    gs.entries.insert("clean", "N-")
+    assert gs.token("clean", false) == "N-"
+    assert gs.token(".git", true) == "-I"
+}
+
+test "git tokens and colors follow the eza-style letters" {
+    let e = bls.mk_entry("f", 0o100644)
+    assert bls.git_token(e) == "--"
+    e.git = "-M"
+    assert bls.git_token(e) == "-M"
+    assert bls.git_color(e) == "33"
+    e.git = "N-"
+    assert bls.git_color(e) == "32"
+    e.git = "-I"
+    assert bls.git_color(e) == "90"
+    e.git = "--"
+    assert bls.git_color(e) == "2"
+    e.git = "-U"
+    assert bls.git_color(e) == "1;31"
 }
 
 test "push_indent uses tabs only when they shorten padding" {
@@ -378,6 +401,48 @@ test "render_single emits one line per entry" {
     assert bls.render_single(es, c) == "a\nb\n"
 }
 
+priv fn ctx_with(args: Vec<str>, show_header: bool) -> Ctx {
+    Ctx {
+        o: bls.parse_args(args),
+        theme: Theme.new(),
+        tty: false,
+        width: 80,
+        show_header: show_header,
+        now_sec: 1000,
+        users: UserDb.new(),
+        cwd: "/tmp",
+    }
+}
+
+test "render_long_header prints column titles in selected order" {
+    let c = bls.ctx_with(["-l"], true)
+    let es = bls.ten_entries()
+    let w = LongWidths.from_entries(es, c)
+    let h = bls.render_long_header(w, c)
+    assert h == "Permissions Links User Group Size Date Modified Name\n"
+    let c2 = bls.ctx_with(["-l", "-i", "-s", "--git", "--hash"], true)
+    let w2 = LongWidths.from_entries(es, c2)
+    let h2 = bls.render_long_header(w2, c2)
+    assert h2.starts_with("Inode Blocks Permissions Links User Group Size Date Modified Git")
+    assert h2.contains("Hash")
+    assert h2.ends_with("Name\n")
+    let c3 = bls.ctx_with(["-l", "-o"], true)
+    let h3 = bls.render_long_header(LongWidths.from_entries(es, c3), c3)
+    assert !h3.contains("Group")
+    assert h3.contains("User")
+}
+
+test "parse_args --header accepts explicit modes" {
+    let a = bls.parse_args(["--header"])
+    assert a.header == When.Always
+    let b = bls.parse_args(["--header=never"])
+    assert b.header == When.Never
+    let d = bls.parse_args(["--no-header"])
+    assert d.header == When.Never
+    let e = bls.parse_args(["--header=auto"])
+    assert e.header == When.Auto
+}
+
 test "plain cell adds inode and block prefixes" {
     let o = bls.parse_args(["-i", "-s"])
     let c = Ctx {
@@ -385,6 +450,7 @@ test "plain cell adds inode and block prefixes" {
         theme: Theme.new(),
         tty: false,
         width: 80,
+        show_header: false,
         now_sec: 1000,
         users: UserDb.new(),
         cwd: "/tmp",

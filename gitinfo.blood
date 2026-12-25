@@ -1,14 +1,17 @@
 namespace bls
 
 /// Git state for one directory being listed: its branch and a map from path
-/// relative to that directory to a two-character status token (`M `, `??`, ...).
+/// relative to that directory to a two-character eza-style status token
+/// (`-M` modified, `M-` staged modified, `-N` new/untracked, `-I` ignored,
+/// `-D` deleted, `-R` renamed, `-U` conflict, `--` clean).
 pub struct GitStatus {
+    available: bool
     branch: str
     entries: Map<str, str>
 }
 
 pub fn GitStatus.new() -> GitStatus {
-    GitStatus { branch: "", entries: Map.new() }
+    GitStatus { available: false, branch: "", entries: Map.new() }
 }
 
 pub fn split_nul(s: str) -> Vec<str> {
@@ -50,40 +53,33 @@ priv fn path_after(s: str, spaces: u64) -> Option<str> {
     }
 }
 
-/// Maps a porcelain-v2 XY pair to the compact token BLS displays.
+/// Maps a porcelain-v2 status letter to the eza-style letter: added and
+/// untracked both display as `N`, unmodified as `-`, everything else keeps
+/// git's letter.
+priv fn status_letter(ch: u8) -> u8 {
+    if ch == 'A' {
+        'N'
+    } else if ch == '.' || ch == ' ' {
+        '-'
+    } else {
+        ch
+    }
+}
+
+/// Maps a porcelain-v2 XY pair to the two-character token BLS displays.
+/// The first slot is the index (staged) state, the second the worktree state.
 pub fn status_from_xy(x: u8, y: u8) -> str {
     if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-        return "U "
+        return "-U"
     }
-    if x == 'A' {
-        return "A "
-    }
-    if x == 'D' {
-        return "D "
-    }
-    if x == 'R' {
-        return "R "
-    }
-    if x == 'C' {
-        return "R "
-    }
-    if y == 'D' {
-        return "D "
-    }
-    if y == 'M' || x == 'M' {
-        return "M "
-    }
-    if y == 'A' {
-        return "A "
-    }
-    if y == 'R' {
-        return "R "
-    }
-    "M "
+    let out = ""
+    bls.push_ascii(mut out, status_letter(x))
+    bls.push_ascii(mut out, status_letter(y))
+    out
 }
 
 /// Runs `git status --porcelain=v2` in `dir` and parses it. Not a repository,
-/// no git installed, or any failure yields an empty (unavailable) status.
+/// no git installed, or any failure yields an unavailable status.
 pub fn GitStatus.load(dir: str) -> GitStatus needs { std.sys.Process } {
     let gs = GitStatus.new()
     let cmd = std.sys.command("git")
@@ -119,6 +115,7 @@ pub fn GitStatus.load(dir: str) -> GitStatus needs { std.sys.Process } {
 /// `prefix` (the listed directory relative to the repository root).
 pub fn parse_porcelain(s: str, prefix: str) -> GitStatus {
     let gs = GitStatus.new()
+    gs.available = true
     let records = bls.split_nul(s)
     let skip_next = false
     for rec in records {
@@ -158,20 +155,20 @@ pub fn parse_porcelain(s: str, prefix: str) -> GitStatus {
             if path_after(rec, 9) is .Some(path) {
                 let rel = bls.strip_git_prefix(path, prefix)
                 if rel is .Some(r) {
-                    gs.entries.insert(r, "U ")
+                    gs.entries.insert(r, "-U")
                 }
             }
         } else if rec.starts_with("? ") {
             let path = rec[2..].clone()
             let rel = bls.strip_git_prefix(path, prefix)
             if rel is .Some(r) {
-                gs.entries.insert(r, "??")
+                gs.entries.insert(r, "-N")
             }
         } else if rec.starts_with("! ") {
             let path = rec[2..].clone()
             let rel = bls.strip_git_prefix(path, prefix)
             if rel is .Some(r) {
-                gs.entries.insert(r, "!!")
+                gs.entries.insert(r, "-I")
             }
         }
     }
@@ -198,18 +195,22 @@ pub fn strip_git_prefix(path: str, prefix: str) -> Option<str> {
     .None
 }
 
-/// Status token for `rel` (relative to the listed directory). For a
-/// directory, aggregates the status of everything beneath it when the
-/// directory itself has no exact entry.
+/// Status token for `rel` (relative to the listed directory). Exact matches
+/// win; `-I` for ignored directories and `.git` stays `-I`; otherwise a
+/// directory aggregates the highest-priority status of everything beneath it.
+/// Anything with no status is the clean token `--`.
 pub fn GitStatus.token(gs: GitStatus, rel: str, is_dir: bool) -> str {
+    if rel == ".git" {
+        return "-I"
+    }
     if rel.len() == 0 {
-        return ""
+        return "--"
     }
     if gs.entries.lookup(rel) is .Some(t) {
         return t.clone()
     }
     if !is_dir {
-        return ""
+        return "--"
     }
     let prefix = "$rel/"
     let found = ""
@@ -224,45 +225,49 @@ pub fn GitStatus.token(gs: GitStatus, rel: str, is_dir: bool) -> str {
             }
         }
     }
-    found
+    if found.len() == 0 {
+        "--"
+    } else {
+        found
+    }
 }
 
 priv fn git_token_priority(tok: str) -> u64 {
     if tok.len() == 0 {
         return 0
     }
-    let c = tok.byte(0)
-    if c == 'U' {
-        return 6
+    let best: u64 = 0
+    for k in 0..tok.len() {
+        let c = tok.byte(k)
+        let p: u64 = if c == 'U' {
+            6
+        } else if c == 'D' {
+            5
+        } else if c == 'M' {
+            4
+        } else if c == 'R' || c == 'C' || c == 'T' {
+            3
+        } else if c == 'N' {
+            2
+        } else if c == 'I' {
+            1
+        } else {
+            0
+        }
+        if p > best {
+            best = p
+        }
     }
-    if c == 'D' {
-        return 5
-    }
-    if c == 'M' {
-        return 4
-    }
-    if c == 'A' || c == 'R' {
-        return 3
-    }
-    if c == '?' {
-        return 2
-    }
-    if c == '!' {
-        return 1
-    }
-    0
+    best
 }
 
 /// Sets each entry's `git` field from a preloaded status map. `rel_prefix` is
 /// the entry's directory relative to the directory the status was loaded for.
 pub fn apply_git(mut entries: Vec<Entry>, gs: GitStatus, rel_prefix: str) {
-    if gs.branch.len() == 0 && gs.entries.len() == 0 {
+    if !gs.available {
         return
     }
     for e in mut entries {
-        if e.name == "." || e.name == ".." {
-            continue
-        }
         let rel = if rel_prefix.len() == 0 {
             e.name.clone()
         } else {

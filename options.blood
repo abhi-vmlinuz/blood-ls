@@ -97,6 +97,7 @@ pub struct Options {
     width_set: bool
     ignore: Vec<str>
     hide: Vec<str>
+    header: When
     color: When
     icons: When
     hyperlink: When
@@ -146,6 +147,7 @@ pub fn Options.new() -> Options {
         width_set: false,
         ignore: [],
         hide: [],
+        header: .Auto,
         color: .Auto,
         icons: .Never,
         hyperlink: .Auto,
@@ -304,6 +306,19 @@ priv fn parse_long(mut o: Options, a: str) {
         o.deref = .All
     } else if name == "dereference-command-line" {
         o.deref = .Args
+    } else if name == "header" {
+        if has_val {
+            let w = parse_when(val)
+            if w is .Some(x) {
+                o.header = x
+            } else {
+                set_error(mut o, "invalid argument '$val' for '--header'")
+            }
+        } else {
+            o.header = .Always
+        }
+    } else if name == "no-header" {
+        o.header = .Never
     } else if name == "color" || name == "colour" {
         if has_val {
             let w = parse_when(val)
@@ -644,6 +659,8 @@ Long format:
       --time-style=STYLE    full-iso, long-iso, iso, locale, or +FORMAT
 
 Display:
+      --header[=WHEN]       print a column header row in long format (always, auto, never)
+      --no-header            same as --header=never
       --color[=WHEN]        colorize names and long-format fields (always, auto, never)
       --icons[=WHEN]        show file-type icons (always, auto, never; default never)
       --hyperlink[=WHEN]    hyperlink file names (always, auto, never)

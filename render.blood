@@ -7,6 +7,7 @@ pub struct Ctx {
     theme: Theme
     tty: bool
     width: u64
+    show_header: bool
     now_sec: i64
     users: UserDb
     cwd: str
@@ -512,48 +513,63 @@ pub fn hyperlink_uri(path: str, cwd: str) -> str {
     out
 }
 
-/// The git status token for an entry, two characters wide for long format.
+/// The git status token for an entry, two characters wide (`--` clean,
+/// `-I` ignored, `-N` new, `-M` modified, `M-` staged modified, ...).
 pub fn git_token(e: Entry) -> str {
     if e.git.len() == 0 {
-        return "  "
-    }
-    if e.git.len() == 1 {
-        return "${e.git} "
+        return "--"
     }
     e.git.clone()
 }
 
 pub fn git_color(e: Entry) -> str {
     if e.git.len() == 0 {
-        return ""
+        return "2"
     }
-    let c = e.git.byte(0)
-    if c == '?' {
-        return "36"
+    let best: u64 = 0
+    let code = "2"
+    for k in 0..e.git.len() {
+        let c = e.git.byte(k)
+        let p: u64 = if c == 'U' {
+            6
+        } else if c == 'D' {
+            5
+        } else if c == 'M' {
+            4
+        } else if c == 'R' || c == 'C' || c == 'T' {
+            3
+        } else if c == 'N' {
+            2
+        } else if c == 'I' {
+            1
+        } else {
+            0
+        }
+        if p > best {
+            best = p
+            code = if c == 'U' {
+                "1;31"
+            } else if c == 'D' {
+                "31"
+            } else if c == 'M' {
+                "33"
+            } else if c == 'R' || c == 'C' || c == 'T' {
+                "35"
+            } else if c == 'N' {
+                "32"
+            } else {
+                "90"
+            }
+        }
     }
-    if c == '!' {
-        return "90"
-    }
-    if c == 'A' {
-        return "32"
-    }
-    if c == 'D' {
-        return "31"
-    }
-    if c == 'R' {
-        return "35"
-    }
-    if c == 'U' {
-        return "31"
-    }
-    "33"
+    code
 }
 
 pub fn styled_git(e: Entry, c: Ctx) -> str {
     if e.git.len() == 0 {
         return ""
     }
-    bls.paint(bls.git_color(e), bls.git_token(e).trim_end(), c.theme.color)
+    bls.paint(bls.git_color(e), bls.git_token(e), c.theme.color)
 }
 
 /// `name -> target` for a symlink shown without dereferencing.
@@ -576,12 +592,14 @@ pub fn styled_link_target(e: Entry, c: Ctx) -> str {
 pub struct LongWidths {
     inode_w: u64
     blocks_w: u64
+    mode_w: u64
     nlink_w: u64
     owner_w: u64
     group_w: u64
     size_w: u64
     major_w: u64
     minor_w: u64
+    date_w: u64
     total_blocks: u64
     hash_w: u64
 }
@@ -590,12 +608,14 @@ pub fn LongWidths.new() -> LongWidths {
     LongWidths {
         inode_w: 0,
         blocks_w: 0,
+        mode_w: 10,
         nlink_w: 0,
         owner_w: 0,
         group_w: 0,
         size_w: 0,
         major_w: 0,
         minor_w: 0,
+        date_w: 0,
         total_blocks: 0,
         hash_w: 0,
     }
@@ -663,7 +683,49 @@ pub fn LongWidths.from_entries(entries: Vec<Entry>, c: Ctx) -> LongWidths {
     for e in entries {
         w.add(e, c)
     }
+    w.set_header_mins(c)
     w
+}
+
+/// Width of the date column for the selected style (used by the header).
+pub fn date_column_width(c: Ctx) -> u64 {
+    let dt = std.time.utc(std.time.Timestamp { ns: 0 })
+    bls.format_time_civil(dt, 0, 0, c.o.time_style, c.o.time_format, 0).len()
+}
+
+/// Grows column widths to fit header labels when --header is active.
+pub fn LongWidths.set_header_mins(mut w: LongWidths, c: Ctx) {
+    if !c.show_header {
+        return
+    }
+    if w.inode_w < 5 {
+        w.inode_w = 5
+    }
+    if w.blocks_w < 6 {
+        w.blocks_w = 6
+    }
+    if w.mode_w < 11 {
+        w.mode_w = 11
+    }
+    if w.nlink_w < 5 {
+        w.nlink_w = 5
+    }
+    if !c.o.no_owner && w.owner_w < 4 {
+        w.owner_w = 4
+    }
+    if !c.o.no_group && w.group_w < 5 {
+        w.group_w = 5
+    }
+    if w.size_w < 4 {
+        w.size_w = 4
+    }
+    if w.hash_w < 4 {
+        w.hash_w = 4
+    }
+    let dw = bls.max_u64(bls.date_column_width(c), 13)
+    if dw > w.date_w {
+        w.date_w = dw
+    }
 }
 
 /// One long-format row without the trailing newline.
@@ -685,6 +747,9 @@ pub fn render_long_row_prefixed(e: Entry, w: LongWidths, c: Ctx, prefix: str) ->
         out.push(" ")
     }
     out.push(bls.mode_string_styled(e.info, c.theme.color))
+    for _ in 0..(w.mode_w - 10) {
+        out.push(" ")
+    }
     out.push(" ")
     let nlink_text = bls.pad_left(bls.decimal(e.info.nlink), w.nlink_w)
     bls.push_paint(mut out, "35", nlink_text, c.theme.color)
@@ -722,9 +787,14 @@ pub fn render_long_row_prefixed(e: Entry, w: LongWidths, c: Ctx, prefix: str) ->
     let tnsec = bls.selected_time_nsec(e, c)
     let date_text = bls.format_time(tsec, tnsec, c)?
     bls.push_paint(mut out, "34", date_text, c.theme.color)
+    if w.date_w > date_text.len() {
+        for _ in 0..(w.date_w - date_text.len()) {
+            out.push(" ")
+        }
+    }
     out.push(" ")
     if c.o.git != .Never {
-        out.push(bls.pad_right(bls.styled_git(e, c), 2))
+        out.push(bls.styled_git(e, c))
         out.push(" ")
     }
     if c.o.hash {
@@ -735,6 +805,46 @@ pub fn render_long_row_prefixed(e: Entry, w: LongWidths, c: Ctx, prefix: str) ->
     out.push(prefix)
     out.push(bls.styled_name(e, c))
     out.push(bls.styled_link_target(e, c))
+    out
+}
+
+/// The column-title row shown above long listings when --header is active.
+pub fn render_long_header(w: LongWidths, c: Ctx) -> str {
+    let out = ""
+    if c.o.inode {
+        bls.push_paint(mut out, "1", bls.pad_left("Inode", w.inode_w), c.theme.color)
+        out.push(" ")
+    }
+    if c.o.blocks {
+        bls.push_paint(mut out, "1", bls.pad_left("Blocks", w.blocks_w), c.theme.color)
+        out.push(" ")
+    }
+    bls.push_paint(mut out, "1", bls.pad_right("Permissions", w.mode_w), c.theme.color)
+    out.push(" ")
+    bls.push_paint(mut out, "1", bls.pad_left("Links", w.nlink_w), c.theme.color)
+    out.push(" ")
+    if !c.o.no_owner {
+        bls.push_paint(mut out, "1", bls.pad_right("User", w.owner_w), c.theme.color)
+        out.push(" ")
+    }
+    if !c.o.no_group {
+        bls.push_paint(mut out, "1", bls.pad_right("Group", w.group_w), c.theme.color)
+        out.push(" ")
+    }
+    bls.push_paint(mut out, "1", bls.pad_left("Size", w.size_w), c.theme.color)
+    out.push(" ")
+    bls.push_paint(mut out, "1", bls.pad_right("Date Modified", w.date_w), c.theme.color)
+    out.push(" ")
+    if c.o.git != .Never {
+        bls.push_paint(mut out, "1", "Git", c.theme.color)
+        out.push(" ")
+    }
+    if c.o.hash {
+        bls.push_paint(mut out, "1", bls.pad_right("Hash", bls.max_u64(w.hash_w, 12)), c.theme.color)
+        out.push(" ")
+    }
+    bls.push_paint(mut out, "1", "Name", c.theme.color)
+    out.push("\n")
     out
 }
 

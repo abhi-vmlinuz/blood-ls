@@ -37,7 +37,7 @@ The binary is not installed over `/usr/bin/ls`; run it as `./bls` or use `make i
 ## Tests
 
 ```sh
-make test            # 38 Blood unit tests
+make test            # 41 Blood unit tests
 make integration     # CLI + GNU ls differential suite
 make lint
 ```
@@ -78,6 +78,7 @@ targets, device major/minor numbers and the classic permission/type bits. Column
 | `--du` | Replaces a directory's own size with the recursive apparent size of its contents (regular file sizes plus symlink lengths, never following symlinks). Combine with `-h` for `1.3K` style totals. |
 | `--sort=name\|time\|size\|ext\|natural\|none` | Adds `natural` (digit runs compared by value). `-v` is the same natural order. |
 | `--hyperlink[=auto\|always\|never]` | Wraps names in OSC 8 `file://` links. Auto on a terminal. |
+| `--header[=auto\|always\|never]`, `--no-header` | Prints a column title row in long format (`Permissions`, `Links`, `User`, `Group`, `Size`, `Date Modified`, `Git`, `Hash`, `Name`, plus `Inode`/`Blocks` when selected). Auto is on for terminal long listings and off for pipes. |
 
 On a terminal, `bls` defaults to colored columns with hyperlinks; icons stay off until `--icons` is
 passed. When the output is piped, colors and hyperlinks default to off too, so scripts see plain names.
@@ -145,6 +146,12 @@ total 4
 -rw-r--r-- 1 elish4h elish4h   7 2026-12-24 19:07 M  a.txt
 drwxr-xr-x 3 elish4h elish4h 100 2026-12-24 19:07 D  sub
 ```
+
+`--git -l` uses eza-style two-character status codes: first character is the
+staged/index state, second is the worktree state. `-M` means modified in the
+worktree, `M-` means staged modified, `-N` means untracked/new, `N-` staged
+new, `-I` ignored, `-D`/`D-` deleted, `R-` renamed, `-U` conflict, and `--`
+clean. Outside a git repository `--git` is a no-op and no Git column is shown.
 
 `--hash -l`:
 

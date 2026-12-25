@@ -40,6 +40,7 @@ priv fn resolve_ctx(o: Options) -> Ctx needs { std.sys.Stdio, std.sys.Env, std.s
     let now_sec = now_ns / 1_000_000_000
     let color_on = opts.color.enabled(tty)
     let icons_on = opts.icons.enabled(tty)
+    let show_header = opts.header.enabled(tty) && opts.format == .Long
     let theme = load_theme(color_on, icons_on)
     let users = if opts.format == .Long || opts.json {
         UserDb.load()
@@ -50,7 +51,7 @@ priv fn resolve_ctx(o: Options) -> Ctx needs { std.sys.Stdio, std.sys.Env, std.s
         .Some(p) => p.clone(),
         .None => "",
     }
-    Ctx { o: opts, theme: theme, tty: tty, width: width, now_sec: now_sec, users: users, cwd: cwd }
+    Ctx { o: opts, theme: theme, tty: tty, width: width, show_header: show_header, now_sec: now_sec, users: users, cwd: cwd }
 }
 
 /// Whether an operand should be listed as a directory.
@@ -115,8 +116,12 @@ priv fn list_dir_into(
     } else {
         GitStatus.new()
     }
+    let lc = c.clone()
+    if c.o.git != .Never && !gs.available {
+        lc.o.git = .Never
+    }
     if c.o.tree {
-        let tr = bls.render_tree(path, c, gs)?
+        let tr = bls.render_tree(path, lc, gs)?
         if tr.errors.len() > 0 && tr.text.len() == 0 {
             for msg in tr.errors {
                 std.sys.Stdio.eprintln("${PROGRAM_NAME}: ${msg}")
@@ -141,8 +146,8 @@ priv fn list_dir_into(
             out.push("On branch ${gs.branch}\n")
         }
         out.push(tr.text)
-        if c.o.summary {
-            out.push(bls.summary_line(tr.summary, c))
+        if lc.o.summary {
+            out.push(bls.summary_line(tr.summary, lc))
         }
         return
     }
@@ -150,7 +155,7 @@ priv fn list_dir_into(
     let need_stat = needs_stat(c.o, c.theme.color, c.theme.icons)
     let need_path = need_stat || c.o.hyperlink.enabled(c.tty)
     try {
-        listing = list_dir(path, c.o, c.o.all, c.o.deref == .All, need_stat, need_path)?
+        listing = list_dir(path, lc.o, lc.o.all, lc.o.deref == .All, need_stat, need_path)?
     } catch {
         std.sys.IoError { kind, .. } => {
             std.sys.Stdio.eprintln("${PROGRAM_NAME}: cannot open directory '${path}': ${std.sys.IoKind.message(kind)}")
@@ -165,12 +170,12 @@ priv fn list_dir_into(
         add_err(mut status, 1)
     }
     let entries = listing.entries
-    bls.sort_entries(mut entries, c.o)
-    if c.o.format == .Long {
-        bls.fill_du(mut entries, c.o)
-        bls.fill_hashes(mut entries, c.o)
+    bls.sort_entries(mut entries, lc.o)
+    if lc.o.format == .Long {
+        bls.fill_du(mut entries, lc.o)
+        bls.fill_hashes(mut entries, lc.o)
     }
-    if c.o.git != .Never {
+    if lc.o.git != .Never {
         bls.apply_git(mut entries, gs, "")
     }
     if printed {
@@ -183,15 +188,15 @@ priv fn list_dir_into(
     if gs.branch.len() > 0 {
         out.push("On branch ${gs.branch}\n")
     }
-    bls.render_entries(mut out, entries, c)?
-    if c.o.summary {
+    bls.render_entries(mut out, entries, lc)?
+    if lc.o.summary {
         let sum = Summary.new()
         for e in entries {
             sum.add_entry(e)
         }
-        out.push(bls.summary_line(sum, c))
+        out.push(bls.summary_line(sum, lc))
     }
-    if c.o.recursive {
+    if lc.o.recursive {
         for e in entries {
             if e.info.kind == .Dir && e.name != "." && e.name != ".." {
                 bls.list_dir_into(mut out, mut status, mut printed, e.path, e.path, true, false, c, child_ancestors)?
@@ -213,6 +218,9 @@ priv fn total_blocks(entries: Vec<Entry>) -> u64 {
 pub fn render_entries(mut out: str, entries: Vec<Entry>, c: Ctx) needs { std.sys.Clock } fails { std.sys.IoError } {
     if c.o.format == .Long {
         let w = LongWidths.from_entries(entries, c)
+        if c.show_header && entries.len() > 0 {
+            out.push(bls.render_long_header(w, c))
+        }
         out.push(bls.total_line(w, c))
         for e in entries {
             out.push(bls.render_long_row(e, w, c)?)
@@ -239,6 +247,9 @@ priv fn render_operand_entries(
 ) needs { std.sys.Clock } fails { std.sys.IoError } {
     if c.o.format == .Long {
         let w = LongWidths.from_entries(entries, c)
+        if c.show_header && entries.len() > 0 {
+            out.push(bls.render_long_header(w, c))
+        }
         for e in entries {
             out.push(bls.render_long_row(e, w, c)?)
             out.push("\n")
@@ -496,14 +507,19 @@ pub fn main() -> u8 needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Env,
                 bls.fill_du(mut operand_entries, c.o)
                 bls.fill_hashes(mut operand_entries, c.o)
             }
+            let olc = c.clone()
             if c.o.git != .Never {
                 let gs = GitStatus.load(".")
-                for e in mut operand_entries {
-                    let rel = if e.name.starts_with("./") { e.name[2..].clone() } else { e.name.clone() }
-                    e.git = gs.token(rel, e.info.kind == .Dir)
+                if !gs.available {
+                    olc.o.git = .Never
+                } else {
+                    for e in mut operand_entries {
+                        let rel = if e.name.starts_with("./") { e.name[2..].clone() } else { e.name.clone() }
+                        e.git = gs.token(rel, e.info.kind == .Dir)
+                    }
                 }
             }
-            bls.render_operand_entries(mut out, operand_entries, c)?
+            bls.render_operand_entries(mut out, operand_entries, olc)?
             printed = true
         }
         let header = operands.len() > 1 || c.o.recursive
