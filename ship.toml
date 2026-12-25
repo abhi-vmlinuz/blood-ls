@@ -1,0 +1,39 @@
+name = 'blood-ls'
+forge = 'github'
+owner = 'abhi-vmlinuz'
+repo = 'blood-ls'
+
+[build]
+adapter = 'generic'
+command = 'PATH="$HOME/.blood/bin:$PATH" blood build --release -o "$OUT_DIR/bls"'
+asset = ''
+targets = ['linux/amd64']
+env = []
+bins = []
+
+[version]
+ldflags = ''
+
+[[version.files]]
+path = 'package.blood'
+pattern = 'version: "{{version}}"'
+section = ''
+
+[[version.files]]
+path = 'options.blood'
+pattern = 'pub const VERSION: str = "{{version}}"'
+section = ''
+
+[payload]
+files = ['README.md']
+install = ''
+
+[sign]
+key = ''
+
+[package]
+formats = ['tar.gz', 'deb', 'rpm', 'xbps']
+maintainer = 'Abhishek Vincent <104521568+abhi-vmlinuz@users.noreply.github.com>'
+description = 'GNU ls rewrite in Blood with tree, git status, hashes, icons, JSON output and field colors'
+license = ''
+homepage = 'https://github.com/abhi-vmlinuz/blood-ls'
