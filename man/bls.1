@@ -1,0 +1,577 @@
+.TH BLS 1 "2026-12-25" "bls 0.1.0" "User Commands"
+.SH NAME
+bls \- GNU ls rewrite in Blood with tree, git status, hashes, JSON output and field colors
+.SH SYNOPSIS
+.B bls
+[\fIOPTION\fR]... [\fIFILE\fR]...
+.SH DESCRIPTION
+.B bls
+lists information about the
+.IR FILE s
+(the current directory by default).
+It follows GNU
+.BR ls (1)
+argument order, sorting, quoting, column layout, long-format columns, error
+messages and exit status for the supported options, and adds a tree view,
+git status, content hashes, icons, JSON output, summaries, recursive sizes,
+OSC 8 hyperlinks and colored long-format fields.
+.PP
+On a terminal, a single directory operand is shown in columns; when standard
+output is not a terminal, entries are shown one per line. Long listings show
+a column header on a terminal and no header when piped, unless overridden with
+.BR \-\-header .
+.PP
+The first non-option operand defaults to the current directory when none is
+given. Directories are listed after ordinary file operands, each preceded by a
+blank line and a
+.IR dir :
+header when there is more than one operand or when
+.B \-R
+is used.
+.SH CORE OPTIONS
+.TP
+.B \-a, \-\-all
+do not ignore entries starting with a dot; also list
+.B .
+and
+.BR .. .
+.TP
+.B \-A, \-\-almost\-all
+do not ignore entries starting with a dot, but do not list the implied
+.B .
+and
+.BR .. .
+.TP
+.B \-d, \-\-directory
+list directories themselves, not their contents.
+.TP
+.B \-R, \-\-recursive
+list subdirectories recursively.
+.TP
+.B \-r, \-\-reverse
+reverse order while sorting.
+.TP
+.B \-t
+sort by the selected time (modification time by default), newest first.
+.TP
+.B \-c
+select ctime as the time field shown with
+.B \-l
+and sorted by
+.BR \-t .
+.TP
+.B \-u
+select atime as the time field shown with
+.B \-l
+and sorted by
+.BR \-t .
+.TP
+.B \-S
+sort by file size, largest first.
+.TP
+.B \-X
+sort by extension.
+.TP
+.B \-U
+do not sort; use directory order.
+.TP
+.B \-v
+natural (version) sort, with digit runs compared numerically.
+.TP
+.B \-h, \-\-human\-readable
+with
+.B \-l
+and
+.BR \-s ,
+print sizes like
+.BR 1K ,
+.BR 234M ,
+.BR 2G .
+.TP
+.B \-\-si
+use powers of 1000 instead of 1024; implies human-readable output.
+.TP
+.B \-i, \-\-inode
+print the index number of each file.
+.TP
+.B \-s, \-\-size
+print the allocated size of each file in 1K blocks. A header line
+.B total
+is printed for directory listings.
+.TP
+.B \-F, \-\-classify
+append an indicator character: \fB*\fR for executable regular files,
+\fB/\fR for directories, \fB@\fR for symlinks, \fB|\fR for FIFOs and
+\fB=\fR for sockets.
+.TP
+.B \-p, \-\-file\-type
+append \fB/\fR to directories only.
+.TP
+.B \-m
+fill the output width with a comma-separated list of entries.
+.TP
+.B \-C
+list entries by columns, filling columns vertically.
+.TP
+.B \-x
+list entries by lines instead of by columns.
+.TP
+.B \-1
+list one entry per line.
+.TP
+.B \-w, \-\-width=\fICOLS\fR
+set the output width. A value of 0 means no limit.
+.TP
+.B \-I, \-\-ignore=\fIPATTERN\fR
+do not list entries matching the shell pattern. May be repeated.
+.TP
+.B \-\-hide=\fIPATTERN\fR
+like
+.BR \-\-ignore ,
+except that
+.B \-a
+and
+.B \-A
+override it.
+.TP
+.B \-L, \-\-dereference
+follow symlinks and show information for their targets.
+.TP
+.B \-H, \-\-dereference\-command\-line
+follow symlinks listed on the command line only.
+.TP
+.B \-\-group\-directories\-first
+group directories before files.
+.TP
+.B \-\-tabsize=\fICOLS\fR
+set the tab stop width used when padding columns. The default is 8; 0 disables
+tab characters.
+.SH LONG FORMAT
+.TP
+.B \-l
+use a long listing format: mode, link count, owner, group, size, date and
+name, plus the inode and blocks columns when selected and the symlink target
+for symbolic links.
+.TP
+.B \-n, \-\-numeric\-uid\-gid
+like
+.BR \-l ,
+but print numeric user and group IDs.
+.TP
+.B \-g
+like
+.BR \-l ,
+but do not print the owner.
+.TP
+.B \-o
+like
+.BR \-l ,
+but do not print the group.
+.TP
+.B \-G, \-\-no\-group
+in a long listing, do not print the group.
+.TP
+.B \-\-full\-time
+like
+.B \-l \-\-time\-style=full\-iso
+.
+.TP
+.B \-\-time=\fIWORD\fR
+select the time field to display and sort by:
+.BR atime ,
+.BR access ,
+.BR use ,
+.BR ctime ,
+.BR status ,
+.BR mtime ,
+.BR modify
+or
+.BR modification .
+.TP
+.B \-\-time\-style=\fISTYLE\fR
+select the date format:
+.BR full\-iso ,
+.BR long\-iso ,
+.BR iso ,
+.BR locale ,
+or
+.BI + FORMAT
+using the
+.B std.time.push_civil
+directives plus
+.B %z
+for the numeric timezone offset.
+.TP
+.B \-\-header[=\fIWHEN\fR]
+print a column title row in long format. WHEN is
+.BR always ,
+.B auto
+or
+.BR never .
+The default,
+.BR auto ,
+shows the header when standard output is a terminal. Titles adapt to the
+selected columns:
+.BR Permissions ,
+.BR Links ,
+.BR User ,
+.BR Group ,
+.BR Size ,
+.BR Date Modified ,
+.BR Git ,
+.BR Hash ,
+.BR Name ,
+and
+.BR Inode / Blocks
+when applicable.
+.TP
+.B \-\-no\-header
+same as
+.BR \-\-header=never .
+.SH DISPLAY AND COLOR
+.TP
+.B \-\-color[=\fIWHEN\fR]
+colorize the output.
+.I WHEN
+is
+.BR always ,
+.B auto
+or
+.BR never .
+The default,
+.BR auto ,
+enables color only when standard output is a terminal.
+.B LS_COLORS
+controls file-name, file-type and extension colors. Long-format fields are
+also colored: permission bits (read yellow, write red, execute green, special
+magenta, absent dim), type character by file kind, link counts and inodes
+purple, blocks cyan, owner and group yellow, sizes and device numbers green,
+dates blue, hashes cyan, and tree guides dim.
+.TP
+.B \-\-icons[=\fIWHEN\fR]
+show Nerd Font file-type icons before names. Icons are off by default;
+.B \-\-icons
+enables them,
+.B \-\-icons=auto
+shows them only on a terminal, and
+.B \-\-icons=always
+forces them in pipes.
+.TP
+.B \-\-hyperlink[=\fIWHEN\fR]
+wrap names in OSC 8
+.B file://
+hyperlinks. The default,
+.BR auto ,
+enables them only on a terminal.
+.TP
+.B \-\-indicator\-style=\fIWORD\fR
+select the indicator style:
+.BR none ,
+.BR slash ,
+.BR file\-type
+or
+.BR classify .
+.TP
+.B \-\-quoting\-style=\fISTYLE\fR
+select the quoting style:
+.BR literal ,
+.BR shell ,
+.BR shell\-always ,
+.BR shell\-escape ,
+.BR shell\-escape\-always ,
+.BR c
+or
+.BR escape .
+The default,
+.BR auto ,
+uses
+.B shell\-escape
+on a terminal and
+.B literal
+otherwise.
+.SH BLS EXTENSIONS
+.TP
+.B \-T, \-\-tree[=\fIDEPTH\fR]
+draw a tree instead of a flat listing. Works with
+.BR \-l ,
+colors, icons, git status, hashing,
+.B \-\-du
+and
+.BR \-\-summary .
+With
+.BR \-a ,
+hidden entries are included but
+.B .
+and
+.B ..
+are never descended into. A depth given as
+.B \-\-tree=\fIN\fR
+is equivalent to
+.BR \-\-depth=\fIN .
+.TP
+.B \-\-depth=\fIN\fR
+maximum tree depth; 1 shows direct children only. Without it the tree is
+unlimited.
+.TP
+.B \-\-git[=\fIWHEN\fR]
+show the git branch and a two-character status token per entry. The first
+position is the staged/index state and the second is the worktree state:
+.B \-M
+modified,
+.B M\-
+staged modified,
+.B \-N
+new/untracked,
+.B N\-
+staged new,
+.B \-I
+ignored,
+.B \-D
+deleted,
+.B D\-
+staged deleted,
+.B R\-
+renamed,
+.B \-U
+conflict and
+.B \-\-
+clean. Directories aggregate the highest-priority status below them.
+.B .git
+shows as
+.BR \-I .
+Outside a git repository the Git column is omitted. Default is
+.BR never ;
+bare
+.B \-\-git
+means
+.BR always .
+.TP
+.B \-\-hash[=\fIALGO\fR]
+show a short content hash for regular files.
+.I ALGO
+is
+.B blake3
+(the default; 12 hex digits) or
+.B xxh64
+(16 hex digits). Files are streamed in 64 KiB chunks. When no other format
+flag is given, bare
+.B \-\-hash
+selects long format.
+.TP
+.B \-\-sort=\fIWORD\fR
+sort by
+.BR name ,
+.BR time ,
+.BR size ,
+.BR extension / ext,
+.B natural
+/
+.B version
+or
+.BR none .
+.TP
+.B \-\-json
+emit one JSON document instead of text. See
+.BR "JSON OUTPUT" .
+.TP
+.B \-\-summary
+print a totals line after each listing (counts of files, directories,
+symlinks, others, and total file bytes). In tree mode every node in the tree
+is counted.
+.TP
+.B \-\-du
+show the recursive apparent size of a directory (regular file sizes plus
+symlink lengths, without following symlinks) in its size column in long and
+tree listings and in JSON.
+.SH JSON OUTPUT
+With
+.BR \-\-json ,
+the output is a single object:
+.nf
+{
+  "version": string,
+  "groups": [ {
+    "path": string,
+    "git_branch": string,
+    "summary": { "files": n, "directories": n, "symlinks": n,
+                 "others": n, "total_size": n },
+    "entries": [ {
+      "name", "path", "type", "mode", "mode_octal",
+      "inode", "nlink", "uid", "gid", "owner", "group",
+      "size", "blocks", "mtime", "mtime_ns", "ctime", "atime",
+      "target", "git", "hash", "du_size",
+      "children": [ ... ]
+    } ]
+  } ]
+}
+.fi
+.TP
+.B type
+one of
+.BR file ,
+.BR directory ,
+.BR symlink ,
+.BR fifo ,
+.BR socket ,
+.BR char_device ,
+.BR block_device
+or
+.BR other .
+.TP
+.B blocks
+raw
+.B st_blocks
+in 512-byte units.
+.TP
+.B target
+symlink target, empty when not a symlink.
+.TP
+.B git
+the two-character git token with trailing spaces trimmed, or an empty string
+when git status is unavailable.
+.TP
+.B hash
+the short content hash, or an empty string for non-regular files or when
+.B \-\-hash
+was not requested.
+.TP
+.B du_size
+recursive apparent size when
+.B \-\-du
+was requested, otherwise 0.
+.TP
+.B children
+nested entries in
+.B \-\-tree
+mode, otherwise an empty array.
+.PP
+With
+.BR \-R ,
+.B \-\-json
+emits one group per listed directory in listing order.
+.SH ENVIRONMENT
+.TP
+.B LS_COLORS
+color specification for file names, file types and extensions.
+The supported keys are
+.BR di ,
+.BR ln ,
+.BR ex ,
+.BR fi ,
+.BR or ,
+.BR mi ,
+.BR su ,
+.BR sg ,
+.BR tw ,
+.BR ow ,
+.BR st ,
+.BR bd ,
+.BR cd ,
+.BR pi ,
+.BR so ,
+.BR do ,
+.BR rs ,
+.BR mh
+and
+.BI *. suffix ,
+matched case-insensitively.
+.IP
+.B ln=target
+is not implemented.
+.TP
+.B COLUMNS
+default width for column output when
+.B \-w
+is not given and standard output is not a terminal.
+.TP
+.B TZ
+timezone used to render dates and times.
+.TP
+.B PWD
+base directory used to make absolute
+.B file://
+URIs for
+.BR \-\-hyperlink .
+.SH EXIT STATUS
+.TP
+.B 0
+if all operands and directories were processed successfully.
+.TP
+.B 1
+if there were minor problems, such as a directory that could not be read
+during a recursive listing or a dangling symlink met while following links.
+.TP
+.B 2
+if there was serious trouble, such as an inaccessible command-line operand,
+an invalid option, or an unreadable directory operand.
+.SH COMPATIBILITY AND LIMITATIONS
+.PP
+Non-UTF-8 file names are skipped.
+SELinux and ACL indicators
+.RB ( . ,
+.BR + ,
+.BR @ )
+after the mode string are not printed.
+With
+.BR \-L ,
+a dangling symlink is reported on standard error and omitted; GNU
+.B ls
+prints a placeholder row for it.
+.PP
+.B \-T
+is repurposed as
+.BR \-\-tree ;
+GNU's tabsize option is available as
+.BR \-\-tabsize .
+GNU options not implemented include
+.BR \-D / \-\-dired ,
+.BR \-Z / \-\-context ,
+.BR \-b / \-\-escape ,
+.BR \-B / \-\-ignore\-backups ,
+.BR \-f ,
+.BR \-k ,
+.BR \-N / \-\-literal ,
+.BR \-q / \-\-hide\-control\-chars ,
+.BR \-\-show\-control\-chars ,
+.BR \-Q / \-\-quote\-name ,
+.BR \-\-format=WORD ,
+.BR \-\-block\-size=SIZE ,
+.BR \-\-author ,
+.BR \-\-zero ,
+.BR \-\-dereference\-command\-line\-symlink\-to\-dir
+and
+.BR \-\-sort=width .
+.PP
+The palette for long-format fields is built in and is not read from
+.BR LS_COLORS .
+Date formatting uses the English month and weekday names of
+.B std.time.push_civil
+and is not the full
+.BR strftime (3)
+grammar.
+.SH EXAMPLES
+.TP
+.B bls \-lah \-\-git \-\-group\-directories\-first
+Detailed listing with header, human sizes, colors on a terminal, git status
+and directories first.
+.TP
+.B bls \-\-tree \-l \-\-depth 2
+Two-level tree with long metadata.
+.TP
+.B bls \-l \-\-hash \-\-du \-h
+Long listing with content hashes and recursive directory sizes.
+.TP
+.B bls \-\-json \-\-tree
+Machine-readable tree document.
+.TP
+.B bls \-\-header=always \-l
+Long listing with a header even when piped.
+.SH SEE ALSO
+.BR ls (1),
+.BR git (1)
+.SH NOTES
+.I bls
+is written in Blood and versioned with the ship release engine.
+Sources and releases:
+.UR https://github.com/abhi-vmlinuz/blood-ls
+.UE

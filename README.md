@@ -10,6 +10,8 @@ how it reaches `lstat`/`stat`.
 ## Build and run
 
 Requires Blood v0.0.19 and Clang 16+ on Linux x86-64.
+A man page (`man/bls.1`) and bash, fish and zsh completions (`completions/`) live in the repository
+and are included in the `ship` tarball and native packages.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -65,10 +67,13 @@ Configuration in `ship.toml`:
 - Adapter: `generic`, running
   `PATH="$HOME/.blood/bin:$PATH" blood build --release -o "$OUT_DIR/bls"`
 - Targets: `linux/amd64` (add `linux/arm64` once a compatible aarch64 linker/sysroot is available)
-- Version sources: `package.blood` (`version: "{{version}}"`) and `options.blood`
-  (`pub const VERSION: str = "{{version}}"`), so `ship version` and `ship release` bump both
+- Version sources: `package.blood` (`version: "{{version}}"`), `options.blood`
+  (`pub const VERSION: str = "{{version}}"`) and `man/bls.1` (`bls {{version}}`), so `ship version`
+  and `ship release` bump all three
 - Package formats: `tar.gz`, `deb`, `rpm`, `xbps`
-- Payload: `README.md`
+- Payload: `README.md`, `man/` (`man/bls.1`) and `completions/` (`bls.bash`, `bls.fish`,
+  `bls.zsh`). Native packages install them through ship's conventional paths:
+  `/usr/share/man/man1/bls.1`, bash, fish and zsh completion directories.
 - Signing key: uses the global ship key from `~/.config/ship/config.toml`
 
 No GitHub Actions workflow is required; ship builds, signs and publishes the release from the

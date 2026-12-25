@@ -621,6 +621,24 @@ multi2=$(cd "$FX" && LC_ALL=C "$BLS" -1 apple.txt dir1)
 assert_contains "multiple operands prints dir header" "$multi2" "dir1:"
 assert_contains "multiple operands prints file first" "$multi2" "apple.txt"
 
+# man page and shell completions
+if command -v groff >/dev/null 2>&1; then
+    man_txt=$(groff -man -Tutf8 "$ROOT/man/bls.1" 2>"$TMP/man.err"); rc=$?
+    assert_eq "man page renders with groff" "$rc" "0"
+    assert_eq "man page has no groff errors" "$(cat "$TMP/man.err")" ""
+    assert_contains "man page documents --tree" "$man_txt" "--tree"
+    assert_contains "man page documents --header" "$man_txt" "--header"
+    assert_contains "man page documents --git" "$man_txt" "--git"
+fi
+assert_contains "man page source documents --tree" "$(cat "$ROOT/man/bls.1")" "tree"
+assert_contains "man page source documents --header" "$(cat "$ROOT/man/bls.1")" "header"
+bash -n "$ROOT/completions/bls.bash" 2>"$TMP/bash.err"; rc=$?
+assert_eq "bash completion parses" "$rc" "0"
+if command -v fish >/dev/null 2>&1; then
+    fish -n "$ROOT/completions/bls.fish" 2>"$TMP/fish.err"; rc=$?
+    assert_eq "fish completion parses" "$rc" "0"
+fi
+
 echo
 echo "passed=$PASS failed=$FAIL"
 if [ "$FAIL" -ne 0 ]; then

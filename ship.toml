@@ -24,8 +24,13 @@ path = 'options.blood'
 pattern = 'pub const VERSION: str = "{{version}}"'
 section = ''
 
+[[version.files]]
+path = 'man/bls.1'
+pattern = 'bls {{version}}'
+section = ''
+
 [payload]
-files = ['README.md']
+files = ['README.md', 'man/', 'completions/']
 install = ''
 
 [sign]
