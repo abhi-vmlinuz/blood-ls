@@ -196,9 +196,13 @@ pub fn render_tree(dir: str, c: Ctx, gs: GitStatus) -> TreeResult needs { std.sy
     let w = LongWidths.new()
     if c.o.format == .Long {
         bls.tree_add_widths(mut w, entries, c)
+        w.set_header_mins(c)
     }
     let pw = bls.tree_prefix_widths(entries, c.o)
     let out = ""
+    if c.show_header && c.o.format == .Long && entries.len() > 0 {
+        out.push(bls.render_long_header(w, c))
+    }
     bls.render_tree_lines(entries, c, w, pw, "", mut out)?
     let summary = bls.tree_summary(entries)
     TreeResult { text: out, summary: summary, errors: errors }

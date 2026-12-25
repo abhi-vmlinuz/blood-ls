@@ -285,6 +285,24 @@ then ok "--json -RL terminates on a loop"; else bad "--json -RL terminates on a 
 echo
 echo "== bls extensions =="
 
+# --header
+hdr_default=$(cd "$FX" && LC_ALL=C TZ=UTC "$BLS" -l --time-style=long-iso)
+assert_not_contains "header is off for piped -l by default" "$hdr_default" "Permissions"
+hdr_never=$(cd "$FX" && LC_ALL=C TZ=UTC "$BLS" -l --header=never --time-style=long-iso)
+assert_not_contains "--header=never hides the header" "$hdr_never" "Permissions"
+hdr_always=$(cd "$FX" && LC_ALL=C TZ=UTC "$BLS" -l --header=always --time-style=long-iso)
+hdr_first=$(printf '%s\n' "$hdr_always" | head -1)
+hdr_second=$(printf '%s\n' "$hdr_always" | sed -n '2p')
+assert_eq "--header=always first line is the title row" "$hdr_first" "Permissions Links User    Group   Size Date Modified    Name"
+assert_contains "--header=always puts total under the title" "$hdr_second" "total "
+hdr_is=$(cd "$FX" && LC_ALL=C TZ=UTC "$BLS" -l --header=always -i -s --time-style=long-iso)
+assert_contains "--header=always adds Inode and Blocks titles" "$(printf '%s\n' "$hdr_is" | head -1)" "Inode Blocks Permissions"
+hdr_col=$(cd "$FX" && LC_ALL=C TZ=UTC "$BLS" -l --header=always --color=always --time-style=long-iso)
+assert_contains "--header=always is bold when colored" "$hdr_col" $'\x1b[1mPermissions\x1b[0m'
+hdr_tree=$(cd "$FX" && LC_ALL=C TZ=UTC "$BLS" --tree -l --header=always --depth 1)
+assert_contains "--tree -l --header=always starts with the title row" "$hdr_tree" "Permissions"
+assert_contains "--tree -l --header=always still draws the tree" "$hdr_tree" "├── Zeta.md"
+
 # --tree
 tree_out=$(cd "$FX" && LC_ALL=C "$BLS" --tree)
 tree_expected='├── Zeta.md
@@ -379,6 +397,8 @@ assert_eq "directories get an empty hash column" "${hd##* }" "dir1"
 ic=$(cd "$FX" && LC_ALL=C "$BLS" --icons=always -1)
 assert_contains "--icons=always shows folder glyph" "$ic" $'\uf07b dir1'
 assert_contains "--icons=always shows markdown glyph" "$ic" $'\ue609 Zeta.md'
+ic_bare=$(cd "$FX" && LC_ALL=C "$BLS" --icons -1)
+assert_contains "--icons without a value enables icons" "$ic_bare" $'\uf07b dir1'
 ic_pkg=$(cd "$FX" && LC_ALL=C "$BLS" --icons=always -1 pkg)
 assert_contains "--icons=always shows blood glyph" "$ic_pkg" $'\uf0c3 hello.blood'
 assert_contains "--icons=always shows python glyph" "$ic_pkg" $'\ue606 run.py'
@@ -516,23 +536,35 @@ if command -v git >/dev/null 2>&1; then
 
     git_out=$(cd "$GR" && LC_ALL=C "$BLS" --git)
     assert_contains "--git prints the branch" "$git_out" "On branch main"
-    assert_contains "--git marks modified files" "$git_out" "tracked.txt M"
-    assert_contains "--git marks untracked files" "$git_out" "new.txt ??"
-    assert_contains "--git marks ignored files" "$git_out" "a.ignored !!"
-    assert_contains "--git aggregates dirty subdirectories" "$git_out" "sub M"
+    assert_contains "--git marks modified files" "$git_out" "tracked.txt -M"
+    assert_contains "--git marks untracked files" "$git_out" "new.txt -N"
+    assert_contains "--git marks ignored files" "$git_out" "a.ignored -I"
+    assert_contains "--git marks clean files" "$git_out" "clean.txt --"
+    assert_contains "--git aggregates dirty subdirectories" "$git_out" "sub -M"
 
     git_l=$(cd "$GR" && LC_ALL=C "$BLS" --git -l --time-style=long-iso)
-    assert_contains "--git -l adds a status column" "$git_l" "M  tracked.txt"
-    assert_contains "--git -l marks untracked" "$git_l" "?? new.txt"
+    assert_contains "--git -l adds a status column" "$git_l" "-M tracked.txt"
+    assert_contains "--git -l marks untracked" "$git_l" "-N new.txt"
+    assert_contains "--git -l marks clean files" "$git_l" "-- clean.txt"
 
     git_sub=$(cd "$GR/sub" && LC_ALL=C "$BLS" --git)
-    assert_contains "--git in a subdirectory maps paths relative to it" "$git_sub" "inside.txt M"
-    assert_contains "--git in a subdirectory marks untracked" "$git_sub" "extra.txt ??"
+    assert_contains "--git in a subdirectory maps paths relative to it" "$git_sub" "inside.txt -M"
+    assert_contains "--git in a subdirectory marks untracked" "$git_sub" "extra.txt -N"
 
     git_tree=$(cd "$GR" && LC_ALL=C "$BLS" --git --tree)
-    assert_contains "--git --tree marks nested entries" "$git_tree" "extra.txt ??"
+    assert_contains "--git --tree marks nested entries" "$git_tree" "extra.txt -N"
     assert_contains "--git --tree shows connectors" "$git_tree" "├──"
     assert_contains "--git --tree shows branch" "$git_tree" "On branch main"
+
+    git_hdr=$(cd "$GR" && LC_ALL=C TZ=UTC "$BLS" -l --header=always --git --time-style=long-iso)
+    assert_contains "--header=always adds Git when --git is active" "$git_hdr" "Git Name"
+
+    git_col=$(cd "$GR" && LC_ALL=C "$BLS" --git --color=always -l --time-style=long-iso)
+    assert_contains "--git colors modified status" "$git_col" $'\x1b[33m-M\x1b[0m'
+    assert_contains "--git colors untracked status" "$git_col" $'\x1b[32m-N\x1b[0m'
+    assert_contains "--git colors ignored status" "$git_col" $'\x1b[90m-I\x1b[0m'
+    assert_contains "--git colors clean status" "$git_col" $'\x1b[2m--\x1b[0m'
+
 
     git_json=$(cd "$GR" && LC_ALL=C "$BLS" --git --json)
     if python3 - "$git_json" <<'PY'
@@ -541,17 +573,18 @@ d = json.loads(sys.argv[1])
 g = d["groups"][0]
 assert g["git_branch"] == "main"
 by = {e["name"]: e for e in g["entries"]}
-assert by["tracked.txt"]["git"] == "M"
-assert by["new.txt"]["git"] == "??"
-assert by["sub"]["git"] == "M"
-assert by["clean.txt"]["git"] == ""
+assert by["tracked.txt"]["git"] == "-M"
+assert by["new.txt"]["git"] == "-N"
+assert by["sub"]["git"] == "-M"
+assert by["clean.txt"]["git"] == "--"
+assert by["a.ignored"]["git"] == "-I"
 PY
     then ok "--git --json emits branch and statuses"; else bad "--git --json emits branch and statuses"; fi
 
     # outside a repo, --git must not fail
     out_nogit=$(cd "$TMP" && LC_ALL=C "$BLS" --git "$H"); rc_nogit=$?
     assert_eq "--git outside a repo still succeeds" "$rc_nogit" "0"
-    assert_contains "--git outside a repo lists normally" "$out_nogit" "hello.txt"
+    assert_eq "--git outside a repo omits the git column" "$out_nogit" "$H"
 else
     echo "  skip --git tests (git not installed)"
 fi
