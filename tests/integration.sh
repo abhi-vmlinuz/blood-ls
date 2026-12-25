@@ -23,6 +23,8 @@ if [ ! -x "$GNU_LS" ]; then
     exit 1
 fi
 
+VERSION=$(sed -n 's/^pub const VERSION: str = "\([^"]*\)"/\1/p' "$ROOT/options.blood")
+
 PASS=0
 FAIL=0
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/bls-test.XXXXXX")"
@@ -454,10 +456,10 @@ assert_eq "--sort=size puts the largest file first" "$sized" "banana.log"
 
 # --json
 json_out=$(cd "$FX" && LC_ALL=C "$BLS" --json)
-if python3 - "$json_out" <<'PY'
-import json, sys
+if EXPECTED_VERSION="$VERSION" python3 - "$json_out" <<'PY'
+import json, os, sys
 d = json.loads(sys.argv[1])
-assert d["version"] == "0.1.0"
+assert d["version"] == os.environ["EXPECTED_VERSION"]
 g = d["groups"][0]
 assert g["path"] == "."
 assert g["summary"]["files"] == 8
@@ -597,7 +599,7 @@ assert_contains "--help documents --git" "$help_out" "--git"
 assert_contains "--help documents --hash" "$help_out" "--hash"
 assert_contains "--help documents --json" "$help_out" "--json"
 assert_contains "--help documents --tabsize" "$help_out" "--tabsize"
-assert_eq "--version prints name and version" "$("$BLS" --version)" "bls 0.1.0"
+assert_eq "--version prints name and version" "$("$BLS" --version)" "bls $VERSION"
 
 "$BLS" --definitely-not-an-option >"$TMP/o" 2>"$TMP/e"; rc=$?
 assert_eq "unknown option exits 2" "$rc" "2"

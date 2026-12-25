@@ -46,6 +46,34 @@ make lint
 over a wide set of flag combinations, then asserts the output of every `bls` extension. It exits non-zero
 on the first failing category and prints the diff.
 
+## Packaging and releases
+
+Packaging and releases are managed with [ship](https://github.com/abhi-vmlinuz/ship). `ship.toml`
+is committed in this repository and the project is registered with ship on this machine.
+
+```sh
+ship status blood-ls        # branch, tag, adapter, targets and version sources
+ship version blood-ls       # current version read from package.blood and options.blood
+ship release blood-ls --dry-run   # full plan without changing anything
+ship release blood-ls       # bump, build, package, sign, tag and publish
+ship verify blood-ls        # re-download and verify the published signature/checksums
+```
+
+Configuration in `ship.toml`:
+
+- Forge/repo: `github` / `abhi-vmlinuz/blood-ls`
+- Adapter: `generic`, running
+  `PATH="$HOME/.blood/bin:$PATH" blood build --release -o "$OUT_DIR/bls"`
+- Targets: `linux/amd64` (add `linux/arm64` once a compatible aarch64 linker/sysroot is available)
+- Version sources: `package.blood` (`version: "{{version}}"`) and `options.blood`
+  (`pub const VERSION: str = "{{version}}"`), so `ship version` and `ship release` bump both
+- Package formats: `tar.gz`, `deb`, `rpm`, `xbps`
+- Payload: `README.md`
+- Signing key: uses the global ship key from `~/.config/ship/config.toml`
+
+No GitHub Actions workflow is required; ship builds, signs and publishes the release from the
+machine with `gh` authenticated.
+
 ## What it does
 
 ### The GNU ls baseline
