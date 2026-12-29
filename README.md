@@ -9,20 +9,59 @@ headers and colored long-format fields.
 It uses only the Blood standard library. The manifest adds `ffi: Ffi {}` for `std.os.Libc`, which is
 how it reaches `lstat`/`stat`.
 
-## Build and run
+## Installation
 
 Requires Blood v0.0.19 and Clang 16+ on Linux x86-64.
-A man page (`man/bls.1`) and bash, fish and zsh completions (`completions/`) live in the repository
-and are included in the `ship` tarball and native packages.
+
+### From source
 
 ```sh
-export PATH="$HOME/.blood/bin:$PATH"
-cd /home/elish4h/projects/blood-ls
-make build             # or: blood build   (produces ./bls)
-./bls --help
+git clone https://github.com/abhi-vmlinuz/blood-ls.git
+cd blood-ls
+make build
+make install        # installs to ~/.local by default
+bls --help
 ```
 
-`make` targets:
+`make install` installs the binary, man page and shell completions under `$(PREFIX)`, which defaults
+to `$HOME/.local`:
+
+- `$(PREFIX)/bin/bls`
+- `$(PREFIX)/share/man/man1/bls.1`
+- `$(PREFIX)/share/bash-completion/completions/bls`
+- `$(PREFIX)/share/fish/vendor_completions.d/bls.fish`
+- `$(PREFIX)/share/zsh/site-functions/_bls`
+
+Make sure `$HOME/.local/bin` is on your `PATH`. To install system-wide instead, build as your user and
+copy only the already-built files as root:
+
+```sh
+make build
+sudo make install-only PREFIX=/usr/local
+```
+
+### Prebuilt packages
+
+Every [GitHub release](https://github.com/abhi-vmlinuz/blood-ls/releases) is built and signed by
+[ship](https://github.com/abhi-vmlinuz/ship) and provides linux/amd64 assets:
+
+- tarball: `blood-ls_<version>_linux_amd64.tar.gz` (`bls`, `README.md`, `man/bls.1`, `completions/`)
+- Debian/Ubuntu: `bls_<version>_amd64.deb`
+- Fedora/RHEL: `bls-<version>-1.x86_64.rpm`
+- Void Linux: `bls-<version>_1.x86_64.xbps`
+
+Examples:
+
+```sh
+sudo apt install ./bls_<version>_amd64.deb
+sudo dnf install ./bls-<version>-1.x86_64.rpm
+```
+
+For a compressed install, download a tarball from the releases page and copy `bls` into a directory on
+your `PATH`; the `man/` and `completions/` directories inside the archive can be copied to the paths
+listed above.
+
+### Make targets
 
 ```sh
 make help          # list targets
@@ -31,8 +70,8 @@ make check         # typecheck and ownership check
 make lint          # Blood lints
 make test          # Blood unit tests
 make integration   # GNU ls differential suite (builds first)
-make install       # build and install to ~/.local/bin/bls (PREFIX/BINDIR override)
-make uninstall     # remove the installed binary
+make install       # build and install binary, man page and completions
+make uninstall     # remove installed files from $(PREFIX)
 make clean         # remove ./bls
 ```
 
@@ -208,8 +247,8 @@ Git status in a repo with a modified file, a deleted file and an untracked direc
 ```
 On branch main
 total 4
--rw-r--r-- 1 elish4h elish4h   7 2026-12-24 19:07 M  a.txt
-drwxr-xr-x 3 elish4h elish4h 100 2026-12-24 19:07 D  sub
+-rw-r--r-- 1 user user   7 2026-12-24 19:07 M  a.txt
+drwxr-xr-x 3 user user 100 2026-12-24 19:07 D  sub
 ```
 
 `--git -l` uses eza-style two-character status codes: first character is the
@@ -221,7 +260,7 @@ clean. Outside a git repository `--git` is a no-op and no Git column is shown.
 `--hash -l`:
 
 ```
--rw-r--r-- 1 elish4h elish4h    5 2020-01-02 08:34 ea8f163db386 apple.txt
+-rw-r--r-- 1 user user    5 2020-01-02 08:34 ea8f163db386 apple.txt
 ```
 
 ### JSON schema
@@ -251,8 +290,8 @@ clean. Outside a git repository `--git` is a no-op and no Git column is shown.
           "nlink": 1,
           "uid": 1000,
           "gid": 1000,
-          "owner": "elish4h",
-          "group": "elish4h",
+          "owner": "user",
+          "group": "user",
           "size": 12,
           "blocks": 8,
           "mtime": 1700000000,
