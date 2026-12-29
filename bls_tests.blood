@@ -490,6 +490,40 @@ test "summary_line pluralizes and totals" {
     assert bls.summary_line(s, c) == "Summary: 1 file, 2 directories, 1 symlink, 0 others, 42 bytes\n"
 }
 
+test "default palette uses foreground-only colors without background fills" {
+    let t = Theme.from_ls_colors(DEFAULT_LS_COLORS)
+    assert t.di == "01;34"
+    assert t.ow == "01;35"
+    assert t.tw == "01;35"
+    assert t.st == "01;36"
+    assert t.su == "01;31"
+    assert t.sg == "01;33"
+    assert t.or == "01;31"
+    assert t.pi == "01;33"
+    assert t.bd == "01;33"
+    assert t.cd == "01;33"
+    let world = bls.mk_entry("world", 0o040777)
+    assert t.color_code(world) == "01;35"
+    let sticky_world = bls.mk_entry("sticky_world", 0o041777)
+    assert t.color_code(sticky_world) == "01;35"
+    let sticky = bls.mk_entry("sticky", 0o041755)
+    assert t.color_code(sticky) == "01;36"
+    let plain_dir = bls.mk_entry("plain", 0o040755)
+    assert t.color_code(plain_dir) == "01;34"
+}
+
+test "icon_for uses the binary gear for executables and binary files" {
+    let exe = bls.mk_entry("assembleml", 0o100755)
+    assert bls.icon_for(exe) == "\u{f085}"
+    assert bls.icon_for(bls.mk_entry("lib.so", 0o100644)) == "\u{f085}"
+    assert bls.icon_for(bls.mk_entry("obj.o", 0o100644)) == "\u{f085}"
+    assert bls.icon_for(bls.mk_entry("data.bin", 0o100644)) == "\u{f085}"
+    assert bls.icon_for(bls.mk_entry("lib.wasm", 0o100644)) == "\u{f085}"
+    assert bls.icon_for(bls.mk_entry("plain.xyz", 0o100644)) == "\u{f15b}"
+    assert bls.icon_for(bls.mk_entry("script.sh", 0o100755)) == "\u{e795}"
+    assert bls.icon_for(bls.mk_entry("run.py", 0o100755)) == "\u{e606}"
+}
+
 test "icon_for picks type and extension glyphs" {
     assert bls.icon_for(bls.mk_entry("dir", 0o040755)) == "\u{f07b}"
     assert bls.icon_for(bls.mk_entry("x.rs", 0o100644)) == "\u{e7a8}"

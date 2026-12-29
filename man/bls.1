@@ -242,11 +242,17 @@ The default,
 .BR auto ,
 enables color only when standard output is a terminal.
 .B LS_COLORS
-controls file-name, file-type and extension colors. Long-format fields are
-also colored: permission bits (read yellow, write red, execute green, special
-magenta, absent dim), type character by file kind, link counts and inodes
-purple, blocks cyan, owner and group yellow, sizes and device numbers green,
-dates blue, hashes cyan, and tree guides dim.
+controls file-name, file-type and extension colors. The built-in default
+palette is foreground-only and uses no background fills: world-writable and
+sticky directories use magenta and cyan foreground text instead of GNU ls's
+default background colors, and setuid/setgid entries use red/yellow
+foreground. An explicit
+.B LS_COLORS
+value with background codes is honored. Long-format fields are also colored:
+permission bits (read yellow, write red, execute green, special magenta,
+absent dim), type character by file kind, link counts and inodes purple,
+blocks cyan, owner and group yellow, sizes and device numbers green, dates
+blue, hashes cyan, and tree guides dim.
 .TP
 .B \-\-icons[=\fIWHEN\fR]
 show Nerd Font file-type icons before names. Icons are off by default;
@@ -255,7 +261,10 @@ enables them,
 .B \-\-icons=auto
 shows them only on a terminal, and
 .B \-\-icons=always
-forces them in pipes.
+forces them in pipes. Executable files and common binary extensions
+(.o, .a, .so, .bin, .elf, .exe, .dll, .dylib, .wasm, .class, .jar, .pyc,
+.pyd, .deb, .rpm) use a gear icon; other files use extension-specific icons
+or a plain file glyph.
 .TP
 .B \-\-hyperlink[=\fIWHEN\fR]
 wrap names in OSC 8

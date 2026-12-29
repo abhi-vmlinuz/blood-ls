@@ -401,6 +401,20 @@ assert_contains "--icons=always shows folder glyph" "$ic" $'\uf07b dir1'
 assert_contains "--icons=always shows markdown glyph" "$ic" $'\ue609 Zeta.md'
 ic_bare=$(cd "$FX" && LC_ALL=C "$BLS" --icons -1)
 assert_contains "--icons without a value enables icons" "$ic_bare" $'\uf07b dir1'
+BINFX="$TMP/binfx"
+mkdir -p "$BINFX"
+printf '\x7fELF' > "$BINFX/assembleml"
+chmod 755 "$BINFX/assembleml"
+printf 'x' > "$BINFX/libtest.so"
+printf 'x' > "$BINFX/obj.o"
+printf 'x' > "$BINFX/data.bin"
+printf 'x' > "$BINFX/plain.xyz"
+ic_bin=$(cd "$BINFX" && LC_ALL=C "$BLS" --icons=always -1)
+assert_contains "--icons=always uses the gear for executables" "$ic_bin" $'\uf085 assembleml'
+assert_contains "--icons=always uses the gear for .so files" "$ic_bin" $'\uf085 libtest.so'
+assert_contains "--icons=always uses the gear for .o files" "$ic_bin" $'\uf085 obj.o'
+assert_contains "--icons=always uses the gear for .bin files" "$ic_bin" $'\uf085 data.bin'
+assert_contains "--icons=always keeps the plain file icon for unknown extensions" "$ic_bin" $'\uf15b plain.xyz'
 ic_pkg=$(cd "$FX" && LC_ALL=C "$BLS" --icons=always -1 pkg)
 assert_contains "--icons=always shows blood glyph" "$ic_pkg" $'\uf0c3 hello.blood'
 assert_contains "--icons=always shows python glyph" "$ic_pkg" $'\ue606 run.py'
@@ -413,6 +427,18 @@ assert_contains "--color=always colors directories" "$col" $'\x1b[01;31mdir1\x1b
 assert_contains "--color=always colors extensions" "$col" $'\x1b[04;33ma1.txt\x1b[0m'
 assert_contains "--color=always colors executables" "$col" $'\x1b[01;32mexec.sh\x1b[0m'
 assert_contains "--color=always colors orphan symlinks" "$col" $'\x1b[40;31;01mbroken\x1b[0m'
+PERM="$TMP/permdirs"
+mkdir -p "$PERM/world" "$PERM/sticky" "$PERM/stickyonly" "$PERM/plain"
+chmod 777 "$PERM/world"
+chmod 1777 "$PERM/sticky"
+chmod 1755 "$PERM/stickyonly"
+pcol=$(cd "$PERM" && env -u LS_COLORS "$BLS" --color=always -1)
+assert_contains "world-writable directories use foreground color, not a fill" "$pcol" $'\x1b[01;35mworld\x1b[0m'
+assert_contains "sticky world-writable directories use foreground color, not a fill" "$pcol" $'\x1b[01;35msticky\x1b[0m'
+assert_contains "sticky-only directories use foreground color, not a fill" "$pcol" $'\x1b[01;36mstickyonly\x1b[0m'
+assert_not_contains "default palette has no green background fill" "$pcol" $'\x1b[34;42m'
+assert_not_contains "default palette has no sticky background fill" "$pcol" $'\x1b[30;42m'
+assert_not_contains "default palette has no blue background fill" "$pcol" $'\x1b[37;44m'
 nocol=$(cd "$FX" && LS_COLORS='di=01;31' "$BLS" --color=never -1)
 assert_not_contains "--color=never emits no escapes" "$nocol" $'\x1b'
 autocol=$(cd "$FX" && LS_COLORS='di=01;31' "$BLS" -1)

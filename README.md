@@ -39,7 +39,7 @@ The binary is not installed over `/usr/bin/ls`; run it as `./bls` or use `make i
 ## Tests
 
 ```sh
-make test            # 41 Blood unit tests
+make test            # 43 Blood unit tests
 make integration     # CLI + GNU ls differential suite
 make lint
 ```
@@ -105,7 +105,7 @@ targets, device major/minor numbers and the classic permission/type bits. Column
 | `-T`, `--tree[=DEPTH]`, `--depth=N` | Draws a tree with `├──`/`└──`/`│` connectors. Works with `-l`, colors, icons, git status, hashing and `--du`. `-a` includes hidden entries but never descends into `.` or `..`. |
 | `--git[=WHEN]` | Runs `git status --porcelain=v2 -z` once per listed directory (plus `git rev-parse --show-prefix` for subdirectories) and adds a status column (`M`, `A`, `D`, `R`, `U`, `??`, `!!`). Prints `On branch NAME` and aggregates directory status. Default `never`; bare `--git` means `always`. |
 | `--hash[=blake3\|xxh64]` | Adds a short content-hash column for regular files. BLAKE3 is truncated to 12 hex digits, XXH64 prints all 16. Files are streamed in 64 KiB chunks. Bare `--hash` selects BLAKE3 and implies long format when no format flag was given. |
-| `--icons[=auto\|always\|never]` | Nerd Font icon before each name, chosen by file type and extension. Off by default; `--icons` turns icons on, `--icons=auto` shows them on a terminal only. |
+| `--icons[=auto\|always\|never]` | Nerd Font icon before each name, chosen by file type and extension. Off by default; `--icons` turns icons on, `--icons=auto` shows them on a terminal only. Executables and common binary files (`.o`, `.a`, `.so`, `.bin`, `.elf`, `.exe`, `.dll`, `.dylib`, `.wasm`, `.class`, `.jar`, `.pyc`, `.pyd`, `.deb`, `.rpm`) use a gear icon. |
 | `--json` | Emits one JSON document describing every operand group, entry and summary. See the schema below. |
 | `--summary` | Prints a totals line after each listing: `Summary: 3 files, 1 directory, 2 symlinks, 0 others, 43 bytes`. In tree mode it counts every node in the tree. |
 | `--du` | Replaces a directory's own size with the recursive apparent size of its contents (regular file sizes plus symlink lengths, never following symlinks). Combine with `-h` for `1.3K` style totals. |
@@ -122,8 +122,11 @@ Long listings color more than the file name. Permission bits get their own color
 write bits red, execute bits green, special bits magenta, absent bits dim, and the leading type character
 follows the file kind. Link counts and inodes are purple, blocks are cyan, owners and groups are yellow,
 sizes are green, timestamps are blue, and tree guides are dim. `LS_COLORS` still controls the name,
-file-type and extension colors. The palette is fixed; `--color=never` and `--color=auto` on a pipe turn
-all of it off.
+file-type and extension colors. The built-in default palette is foreground-only: world-writable and
+sticky directories (for example mode `0777` or `1777`) get magenta/cyan foreground text instead of
+GNU ls's default background fills. An explicit `LS_COLORS` value containing background codes is still
+honored. The long-format field palette is fixed; `--color=never` and `--color=auto` on a pipe turn all
+of it off.
 
 ### Examples
 
