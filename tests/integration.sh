@@ -24,6 +24,7 @@ if [ ! -x "$GNU_LS" ]; then
 fi
 
 VERSION=$(sed -n 's/^pub const VERSION: str = "\([^"]*\)"/\1/p' "$ROOT/options.blood")
+CURRENT_USER=$(id -un)
 
 PASS=0
 FAIL=0
@@ -451,7 +452,7 @@ assert_contains "--color=always -l colors read bit" "$lcol" $'\x1b[1;33mr\x1b[0m
 assert_contains "--color=always -l colors write bit" "$lcol" $'\x1b[1;31mw\x1b[0m'
 assert_contains "--color=always -l colors execute bit" "$lcol" $'\x1b[1;32mx\x1b[0m'
 assert_contains "--color=always -l colors link count" "$lcol" $'\x1b[35m1\x1b[0m'
-assert_contains "--color=always -l colors owner/group" "$lcol" $'\x1b[33melish4h\x1b[0m'
+assert_contains "--color=always -l colors owner/group" "$lcol" $'\x1b[33m'"$CURRENT_USER"$'\x1b[0m'
 assert_contains "--color=always -l colors sizes" "$lcol" $'\x1b[1;32m1234\x1b[0m'
 assert_contains "--color=always -l colors dates" "$lcol" $'\x1b[34m2020-01-02 03:04\x1b[0m'
 assert_contains "--color=always -l still colors names" "$lcol" $'\x1b[04;33ma1.txt\x1b[0m'
