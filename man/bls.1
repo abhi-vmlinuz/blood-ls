@@ -1,20 +1,41 @@
 .TH BLS 1 "2026-12-25" "bls 0.1.1" "User Commands"
 .SH NAME
-bls \- GNU ls rewrite in Blood with tree, git status, hashes, JSON output and field colors
+bls \- eza and GNU ls alternative written in Blood
 .SH SYNOPSIS
 .B bls
 [\fIOPTION\fR]... [\fIFILE\fR]...
 .SH DESCRIPTION
 .B bls
-lists information about the
+is an alternative to
+.BR eza (1)
+and GNU
+.BR ls (1),
+written in Blood. It lists information about the
 .IR FILE s
 (the current directory by default).
 It follows GNU
 .BR ls (1)
 argument order, sorting, quoting, column layout, long-format columns, error
 messages and exit status for the supported options, and adds a tree view,
-git status, content hashes, icons, JSON output, summaries, recursive sizes,
-OSC 8 hyperlinks and colored long-format fields.
+git status, content hashes, opt-in Nerd Font icons, JSON output, summaries,
+recursive sizes, OSC 8 hyperlinks, column headers and colored long-format
+fields.
+.PP
+Compared with eza, GNU semantics apply to
+.B \-a
+(which includes
+.B .
+and
+.BR .. ;
+use
+.B \-A
+for hidden entries only),
+.B \-h
+(human-readable sizes; use
+.B \-\-header
+for the title row), and icons (off unless
+.B \-\-icons
+is passed).
 .PP
 On a terminal, a single directory operand is shown in columns; when standard
 output is not a terminal, entries are shown one per line. Long listings show
@@ -577,6 +598,7 @@ Machine-readable tree document.
 Long listing with a header even when piped.
 .SH SEE ALSO
 .BR ls (1),
+.BR eza (1),
 .BR git (1)
 .SH NOTES
 .I bls

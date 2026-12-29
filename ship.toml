@@ -39,6 +39,6 @@ key = ''
 [package]
 formats = ['tar.gz', 'deb', 'rpm', 'xbps']
 maintainer = 'Abhishek Vincent <104521568+abhi-vmlinuz@users.noreply.github.com>'
-description = 'GNU ls rewrite in Blood with tree, git status, hashes, icons, JSON output and field colors'
+description = 'eza and GNU ls alternative written in Blood: tree, git status, hashes, icons, JSON output and field colors'
 license = ''
 homepage = 'https://github.com/abhi-vmlinuz/blood-ls'
