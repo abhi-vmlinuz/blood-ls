@@ -1,6 +1,7 @@
 namespace bls
 
-/// Colors (from LS_COLORS), file-type icons and display toggles.
+/// Colors (from LS_COLORS), file-type icons and display toggles. The built-in
+/// default palette is foreground-only: no entry uses a background fill.
 pub struct Theme {
     di: str
     ln: str
@@ -25,7 +26,7 @@ pub struct Theme {
     icons: bool
 }
 
-pub const DEFAULT_LS_COLORS: str = "rs=0:di=01;34:ln=01;36:mh=00:pi=40;33:so=01;35:do=01;35:bd=40;33;01:cd=40;33;01:or=40;31;01:mi=00:su=37;41:sg=30;43:ca=00:tw=30;42:ow=34;42:st=37;44:ex=01;32"
+pub const DEFAULT_LS_COLORS: str = "rs=0:di=01;34:ln=01;36:mh=00:pi=01;33:so=01;35:do=01;35:bd=01;33:cd=01;33:or=01;31:mi=00:su=01;31:sg=01;33:ca=00:tw=01;35:ow=01;35:st=01;36:ex=01;32"
 
 pub fn Theme.new() -> Theme {
     Theme {
@@ -33,16 +34,16 @@ pub fn Theme.new() -> Theme {
         ln: "01;36",
         ex: "01;32",
         fi: "",
-        or: "40;31;01",
+        or: "01;31",
         mi: "00",
-        su: "37;41",
-        sg: "30;43",
-        tw: "30;42",
-        ow: "34;42",
-        st: "37;44",
-        bd: "40;33;01",
-        cd: "40;33;01",
-        pi: "40;33",
+        su: "01;31",
+        sg: "01;33",
+        tw: "01;35",
+        ow: "01;35",
+        st: "01;36",
+        bd: "01;33",
+        cd: "01;33",
+        pi: "01;33",
         so: "01;35",
         do: "01;35",
         rs: "0",
@@ -525,8 +526,14 @@ pub fn icon_for(e: Entry) -> str {
     if ext == "lock" {
         return "\u{f033e}"
     }
+    if ext == "o" || ext == "a" || ext == "so" || ext == "bin" || ext == "elf" ||
+        ext == "exe" || ext == "dll" || ext == "dylib" || ext == "wasm" ||
+        ext == "class" || ext == "jar" || ext == "pyc" || ext == "pyd" ||
+        ext == "deb" || ext == "rpm" {
+        return "\u{f085}"
+    }
     if e.info.kind == .File && (e.info.mode & 0o111) != 0 {
-        return "\u{f489}"
+        return "\u{f085}"
     }
     "\u{f15b}"
 }
