@@ -1,8 +1,10 @@
 # bls
 
-`bls` is a rewrite of GNU `ls` in [Blood](https://blood-lang.org) (v0.0.19) that keeps the everyday `ls`
-interface and adds the things I keep reaching for another tool to do: a built-in tree view, git status
-per entry, content hashes, icons, JSON output, directory totals, and recursive sizes.
+`bls` is an alternative to [eza](https://github.com/eza-community/eza) and GNU `ls`, written in
+[Blood](https://blood-lang.org) (v0.0.19). It keeps the familiar GNU `ls` flag surface and adds the
+things I keep reaching for another tool to do: a built-in tree view, git status per entry, content
+hashes, opt-in Nerd Font icons, JSON output, directory totals, recursive sizes, hyperlinks, column
+headers and colored long-format fields.
 
 It uses only the Blood standard library. The manifest adds `ffi: Ffi {}` for `std.os.Libc`, which is
 how it reaches `lstat`/`stat`.
@@ -80,6 +82,33 @@ No GitHub Actions workflow is required; ship builds, signs and publishes the rel
 machine with `gh` authenticated.
 
 ## What it does
+
+### Coming from eza
+
+`bls` follows GNU `ls` semantics where eza differs, so a few flags need a small translation:
+
+- `-h` is human-readable sizes (GNU). The column header is automatic on a terminal; use
+  `--header=always` for a header in a pipe, or `--header=never` to hide it.
+- `-a` includes `.` and `..`. Use `-A` to include hidden entries without those two rows.
+- Icons are off by default. Pass `--icons` (or `--icons=auto` / `--icons=always`).
+- `--tree` (or `-T`) is built in; `--depth=N` is the tree depth limit.
+- `--git` uses eza-style two-character status codes (`-M`, `M-`, `-N`, `N-`, `-I`, `-D`, `R-`, `-U`,
+  `--`) and prints `On branch NAME` when inside a repository.
+- `--color=always` colors both names and long-format fields. `--header=always` works together with
+  `--git`, `--hash`, `-i` and `-s`.
+- eza-only flags such as `--git-ignore`, `--only-dirs`, `--only-files`, `--mounts`, `--absolute`,
+  `--octal-permissions`, `--color-scale` and `EZA_COLORS` themes are not implemented.
+
+Common alias translation:
+
+```sh
+# eza
+eza -lah --git --group-directories-first
+# bls, eza-like (hidden entries without . and ..)
+bls -lAh --git --group-directories-first
+# bls, GNU-like (includes . and ..)
+bls -lah --git --group-directories-first
+```
 
 ### The GNU ls baseline
 
